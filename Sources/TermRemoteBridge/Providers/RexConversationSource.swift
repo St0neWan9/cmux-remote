@@ -23,6 +23,8 @@ public actor RexConversationSource {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var terminalByConversation: [String: String] = [:]
+    /// Cached last-message timestamps keyed by transcript path, re-read only when file size grows.
+    private var activityCache: [String: (size: Int, lastMessage: Date?)] = [:]
     private let maximumEntries = 200
 
     public init(provider: RexProvider, home: URL, transcriptRoots: [URL], reader: TranscriptReader,
@@ -43,7 +45,7 @@ public actor RexConversationSource {
         var fresh = Set<String>()
         var result: [Entry] = []
         for target in targets {
-            let updated = (try? FileManager.default.attributesOfItem(atPath: target.transcript))?[.modificationDate] as? Date
+            let updated = activityDate(for: target.transcript)
             let descriptor = SessionDescriptor(id: target.agentSessionID, agent: target.agent, title: target.title,
                                                cwd: target.cwd, workspaceID: target.space.id,
                                                surfaceID: target.terminal.id, state: target.state,
@@ -75,11 +77,12 @@ public actor RexConversationSource {
                 if resolved == nil { resolved = URL(fileURLWithPath: record.cwd).lastPathComponent }
                 let name = resolved ?? record.sessionID
                 let state = Self.hookState(event: record.event, agent: record.agent)
+                let updated = activityDate(for: record.transcript, fallback: record.recordedAt)
                 let descriptor = SessionDescriptor(id: record.sessionID, agent: record.agent,
                                                    title: name.isEmpty ? record.sessionID : name,
                                                    cwd: record.cwd, workspaceID: terminal.spaceID,
                                                    surfaceID: terminal.id, state: state,
-                                                   updatedAt: record.recordedAt, resumable: false,
+                                                   updatedAt: updated, resumable: false,
                                                    kind: "agent", source: "rex")
                 let entry = Entry(descriptor: descriptor, transcript: record.transcript)
                 entries[descriptor.id] = entry
@@ -172,14 +175,24 @@ public actor RexConversationSource {
                                          generation: generation, field: field, offset: offset, contentID: contentID, limit: limit)
     }
 
-    public func image(_ id: String, referenceID: String, generation: String) async throws -> Data {
+    func imageRecord(_ id: String, referenceID: String, generation: String) async throws -> (transcript: String, cwd: String?, record: TranscriptImageRecord) {
         let entry = try await entry(id)
         guard entry.descriptor.kind != "terminal" else { throw BridgeError("unsupported", "A Rex terminal has no recorded image.", status: 422) }
-        let image = try await reader.image(path: entry.transcript, agent: entry.descriptor.agent,
-                                           referenceID: referenceID, generation: generation)
-        switch image.source {
-        case .recorded(let data): return try HistoricalImageProjection().preview(data)
-        case .projectPath: throw BridgeError("image_unavailable", "This Rex image is not recorded in its transcript.", status: 404)
+        let record = try await reader.image(path: entry.transcript, agent: entry.descriptor.agent,
+                                            referenceID: referenceID, generation: generation)
+        return (entry.transcript, entry.descriptor.cwd, record)
+    }
+
+    public func image(_ id: String, referenceID: String, generation: String) async throws -> Data {
+        let resolved = try await imageRecord(id, referenceID: referenceID, generation: generation)
+        switch resolved.record.source {
+        case .recorded(let data):
+            return try HistoricalImageProjection().preview(data)
+        case .transcriptMedia(let mediaPath):
+            let data = try TranscriptMediaReader().read(transcript: resolved.transcript, mediaPath: mediaPath)
+            return try HistoricalImageProjection().preview(data)
+        case .projectPath:
+            throw BridgeError("image_unavailable", "This Rex image is not recorded in its transcript.", status: 404)
         }
     }
 
@@ -356,6 +369,22 @@ public actor RexConversationSource {
         case "SessionStart": return agent == "antigravity" ? "idle" : "working"
         default: return "working"
         }
+    }
+
+    private func activityDate(for transcript: String, fallback: Date? = nil) -> Date? {
+        guard !transcript.isEmpty,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: transcript),
+              let size = (attributes[.size] as? NSNumber)?.intValue else {
+            return fallback
+        }
+        let modified = attributes[.modificationDate] as? Date
+        if let cached = activityCache[transcript], cached.size == size {
+            return cached.lastMessage ?? modified ?? fallback
+        }
+        let lastMessage = size > 0 ? TranscriptActivity().lastMessage(path: transcript, size: size) : nil
+        if activityCache.count >= 256 { activityCache.removeAll(keepingCapacity: true) }
+        activityCache[transcript] = (size, lastMessage)
+        return lastMessage ?? modified ?? fallback
     }
 
     private func transcriptAllowed(_ path: String) -> Bool {

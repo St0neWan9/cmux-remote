@@ -163,6 +163,9 @@ import TermRemoteBridge
         #expect(codex.descriptor.agent == "codex")
         #expect(codex.descriptor.state == "idle")
         #expect(codex.descriptor.workspaceID != nil)
+        // Session age comes from the last message timestamp in the transcript, not file mtime or hook write time.
+        let expectedCodexTime = try Date("2026-11-19T10:00:00.000Z", strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        #expect(codex.descriptor.updatedAt == expectedCodexTime)
         try await source.sendText(codexSession, text: "hello codex", authorize: {})
 
         // The same rows reach the existing phone routes through SessionService.
@@ -195,6 +198,35 @@ import TermRemoteBridge
         #expect(sent.accepted)
         let interrupted = try await service.interrupt(id: agentSession, request: InterruptRequest(hard: false, operationID: UUID()))
         #expect(interrupted.accepted)
+
+        // SessionLauncher can list directories and start a new agent window inside a Rex space.
+        let rexSpaceID = try #require(conversation.descriptor.workspaceID)
+        let launcher = SessionLauncher(
+            cmux: DemoCmux(transcript: demoTranscript.path, project: project.path),
+            home: home,
+            mutations: MutationLedger(),
+            sessions: { try await service.sessions() },
+            rex: provider
+        )
+        let startAccess = SessionAccess(clientID: "phone-rex") { capability, workspace in
+            guard capability == .conversationStart, workspace.lowercased() == rexSpaceID.lowercased() else {
+                throw BridgeError("scope_denied", "Denied", status: 403)
+            }
+        }
+        let launchRoots = try await launcher.directories(workspaceID: rexSpaceID, access: startAccess)
+        #expect(launchRoots.contains { $0.path.hasSuffix("/project") })
+        let targetRoot = try #require(launchRoots.first { $0.path.hasSuffix("/project") })
+        let beforeTerminals = try await provider.terminals(spaceID: rexSpaceID).count
+        let startRequest = StartSessionRequest(rootID: targetRoot.id, agent: .claude)
+        let startReceipt = try await launcher.start(workspaceID: rexSpaceID, request: startRequest, access: startAccess)
+        #expect(startReceipt.accepted)
+        #expect(startReceipt.surfaceID != nil)
+        let afterTerminals = try await provider.terminals(spaceID: rexSpaceID).count
+        #expect(afterTerminals == beforeTerminals + 1)
+        // Replaying the same operation idempotently returns accepted without opening another window.
+        let replayReceipt = try await launcher.start(workspaceID: rexSpaceID, request: startRequest, access: startAccess)
+        #expect(replayReceipt.accepted && replayReceipt.surfaceID == nil)
+        #expect(try await provider.terminals(spaceID: rexSpaceID).count == afterTerminals)
 
         _ = try? await client.request("session.destroy", ["session_id": .string(sessionID)])
         await provider.close()

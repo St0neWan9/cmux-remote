@@ -229,7 +229,7 @@ public actor TranscriptReader {
         for update in result.updatedMessages {
             if let index = positions[update.id] { messages[index] = update }
         }
-        let imageIndex = try TranscriptImageIndex().read(lines: lines, messages: messages, agent: agent)
+        let imageIndex = try TranscriptImageIndex().read(lines: lines, messages: messages, agent: agent, transcriptPath: file)
         messages.append(contentsOf: imageIndex.supplementalMessages + compaction.markers); messages.sort { $0.seq < $1.seq }
         var responseState = TranscriptResponseReader.State()
         TranscriptResponseReader().consume(lines: lines, startingSeq: 0, messages: messages, agent: agent, into: &responseState)
@@ -275,8 +275,18 @@ public actor TranscriptReader {
         let contextStart = startingSeq - context.count
         let combined = context + lines
         let contextMessages = messages.filter { $0.seq >= contextStart }
-        let imageIndex = try TranscriptImageIndex().read(lines: combined, messages: contextMessages, agent: agent, startingSeq: contextStart)
+        let imageIndex = try TranscriptImageIndex().read(lines: combined, messages: contextMessages, agent: agent, startingSeq: contextStart, transcriptPath: path)
         var images = previous.images
+        let upgradedIDs = Set(imageIndex.records.compactMap { record -> String? in
+            if case .projectPath = record.source { return nil }
+            return record.messageID
+        })
+        if !upgradedIDs.isEmpty {
+            images.removeAll { record in
+                if case .projectPath = record.source { return upgradedIDs.contains(record.messageID) }
+                return false
+            }
+        }
         var imageIDs = Set(images.map { $0.reference(generation: "deduplicate").id })
         for record in imageIndex.records { let id = record.reference(generation: "deduplicate").id; if imageIDs.insert(id).inserted { images.append(record) } }
         for message in imageIndex.supplementalMessages + compaction.markers where positions[message.id] == nil {
@@ -446,7 +456,7 @@ public actor TranscriptReader {
         let archived = await archiveGeneration(path)
         let current = try history(path: path, agent: agent, beforeSeq: nil, limit: 1)
         guard current.generation == generation || archived == generation else { throw BridgeError("stale_detail", "The image record changed. Reload the conversation.", status: 409) }
-        guard let record = observations[path]?.images.first(where: { $0.reference(generation: generation).id == referenceID }) else { throw BridgeError("image_unavailable", "This recorded image is unavailable.", status: 404) }
+        guard let record = observations[path]?.images.first(where: { $0.matches(referenceID: referenceID, generation: generation) }) else { throw BridgeError("image_unavailable", "This recorded image is unavailable.", status: 404) }
         return record
     }
 
@@ -524,8 +534,8 @@ public actor TranscriptReader {
             let chunk = try readArchiveChunk(path: path, start: start, end: windowEnd)
             try Task.checkCancellation()
             let page = try archivePage(chunk: chunk, chunkStart: start, count: count, generation: generation,
-                                       agent: agent, newest: cursor == nil && attempt == 0, reportsBackgroundTasks: reportsBackgroundTasks,
-                                       runningTasks: newestTasks)
+                                       agent: agent, transcriptPath: path, newest: cursor == nil && attempt == 0,
+                                       reportsBackgroundTasks: reportsBackgroundTasks, runningTasks: newestTasks)
             if !page.snapshot.messages.isEmpty || start == 0 { return page }
             windowEnd = start
         }
@@ -583,7 +593,7 @@ public actor TranscriptReader {
     /// Parses the chunk with the same readers ordinary history uses, then rewrites every sequence
     /// number from the chunk's line index to that line's file byte offset.
     private func archivePage(chunk: Data, chunkStart: Int, count: Int, generation: String, agent: String,
-                             newest: Bool, reportsBackgroundTasks: Bool,
+                             transcriptPath: String, newest: Bool, reportsBackgroundTasks: Bool,
                              runningTasks known: [BackgroundAgentTask]? = nil) throws -> ConversationArchivePage {
         guard let chunk = archiveChunkLines(chunk, chunkStart: chunkStart) else {
             // No complete record in this chunk. Continue from its first complete-line boundary, or
@@ -607,7 +617,7 @@ public actor TranscriptReader {
         for update in result.updatedMessages {
             if let index = positions[update.id] { localMessages[index] = update }
         }
-        let imageIndex = try TranscriptImageIndex().read(lines: lines, messages: localMessages, agent: agent)
+        let imageIndex = try TranscriptImageIndex().read(lines: lines, messages: localMessages, agent: agent, transcriptPath: transcriptPath)
         localMessages.append(contentsOf: imageIndex.supplementalMessages + compaction.markers)
         localMessages.sort { $0.seq < $1.seq }
         var responseState = TranscriptResponseReader.State()

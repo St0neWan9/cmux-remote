@@ -407,4 +407,133 @@ import CmuxAgentChat
         let afterFinish = try await reader.history(path: transcript.path, agent: "antigravity", beforeSeq: nil, limit: 100, reportsBackgroundTasks: true)
         #expect(afterFinish.backgroundTasks?.isEmpty == true)
     }
+
+    @Test func antigravityImagesOpenFromToolMediaProseLinksAndDenySymlinksOrOutsidePaths() async throws {
+        let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+        let brain = root.appendingPathComponent("brain-conv", isDirectory: true)
+        let logs = brain.appendingPathComponent(".system_generated/logs", isDirectory: true)
+        let media = logs.appendingPathComponent("media", isDirectory: true)
+        let shots = brain.appendingPathComponent("shots", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
+
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGPQyrtDU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAFSk0ExUjkswAAAAAElFTkSuQmCC")!
+        let mediaCopy = media.appendingPathComponent("step_1051_media_0.jpg")
+        let jpegPreview = try HistoricalImageProjection().preview(png)
+        try jpegPreview.write(to: mediaCopy)
+
+        let shot = shots.appendingPathComponent("conversation_resting.png")
+        try png.write(to: shot)
+
+        let userUpload = brain.appendingPathComponent("upload.png")
+        try png.write(to: userUpload)
+
+        // Outside file and symlink inside shots/ must never be exposed or read.
+        let outside = root.appendingPathComponent("secret.png")
+        try png.write(to: outside)
+        let symlinkShot = shots.appendingPathComponent("escape.png")
+        try FileManager.default.createSymbolicLink(at: symlinkShot, withDestinationURL: outside)
+
+        let transcript = logs.appendingPathComponent("transcript_full.jsonl")
+        let rows: [[String: Any]] = [
+            [
+                "step_index": 1048,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-11-21T08:05:30Z",
+                "content": "<USER_REQUEST>\n看下这张图\n</USER_REQUEST>",
+                "media": [["mime_type": "image/png", "uri": "file://" + userUpload.path]]
+            ],
+            [
+                "step_index": 1049,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-21T08:05:36Z",
+                "tool_calls": [
+                    ["name": "read_file", "args": ["Path": shot.path]]
+                ]
+            ],
+            [
+                "step_index": 1050,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-21T08:05:45Z",
+                "content": "Showing binary file of type image/png",
+                "media": [["mime_type": "image/jpeg", "uri": "file://" + mediaCopy.path]]
+            ],
+            [
+                "step_index": 1051,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-21T08:06:00Z",
+                "content": "截图已完成：\n- [收起态](file://\(shot.path))\n- [外部](file://\(outside.path))\n- [符号链接](file://\(symlinkShot.path))"
+            ]
+        ]
+        var payload = Data()
+        for row in rows {
+            payload.append(try JSONSerialization.data(withJSONObject: row))
+            payload.append(10)
+        }
+        try payload.write(to: transcript)
+
+        let reader = TranscriptReader()
+        let historyPage = try await reader.history(path: transcript.path, agent: "antigravity", beforeSeq: nil, limit: 100)
+        let archivePage = try await reader.archive(path: transcript.path, agent: "antigravity", tail: 100, cursor: nil, limit: 100).snapshot
+
+        for page in [historyPage, archivePage] {
+            let refs = try #require(page.images)
+            // Expect: user upload attachment, read_file tool media, and prose shot link (outside & symlink excluded).
+            #expect(refs.count == 3)
+            #expect(refs.allSatisfy { !$0.requiresProjectRead })
+            #expect(refs.contains { $0.messageID == "agy-step-1048#media-0" })
+            #expect(refs.contains { $0.messageID == "agy-step-1049#tool-0" && $0.name == "conversation_resting.png" })
+            #expect(refs.contains { $0.messageID == "agy-step-1051#prose" && $0.name == "conversation_resting.png" })
+
+            for ref in refs {
+                let record = try await reader.image(path: transcript.path, agent: "antigravity", referenceID: ref.id, generation: page.generation)
+                guard case .transcriptMedia(let mediaPath) = record.source else {
+                    Issue.record("Expected transcriptMedia source for \(ref.messageID)")
+                    continue
+                }
+                let raw = try TranscriptMediaReader().read(transcript: transcript.path, mediaPath: mediaPath)
+                let preview = try HistoricalImageProjection().preview(raw)
+                #expect(preview.prefix(3) == Data([0xff, 0xd8, 0xff]))
+            }
+        }
+
+        // Previously cached legacy `.projectPath` reference IDs (from mobile SQLite caches created
+        // before Bridge learned Antigravity `media[]`) still resolve to the same recorded media.
+        let legacyCachedID = TranscriptImageRecord(
+            messageID: "agy-step-1049#tool-0",
+            name: "conversation_resting.png",
+            source: .projectPath(shot.path)
+        ).reference(generation: archivePage.generation).id
+        let resolvedLegacy = try await reader.image(
+            path: transcript.path,
+            agent: "antigravity",
+            referenceID: legacyCachedID,
+            generation: archivePage.generation
+        )
+        if case .transcriptMedia(let legacyMediaPath) = resolvedLegacy.source {
+            let raw = try TranscriptMediaReader().read(transcript: transcript.path, mediaPath: legacyMediaPath)
+            let preview = try HistoricalImageProjection().preview(raw)
+            #expect(preview.prefix(3) == Data([0xff, 0xd8, 0xff]))
+        } else {
+            Issue.record("Expected legacy cached reference ID to resolve to transcriptMedia")
+        }
+
+        // TranscriptMediaReader directly rejects symlinks, traversal, and outside paths.
+        for bad in [outside.path, symlinkShot.path, brain.path + "/../secret.png"] {
+            do {
+                _ = try TranscriptMediaReader().read(transcript: transcript.path, mediaPath: bad)
+                Issue.record("Expected denial for \(bad)")
+            } catch {
+                #expect((error as? BridgeError)?.code == "image_unavailable")
+            }
+        }
+    }
 }

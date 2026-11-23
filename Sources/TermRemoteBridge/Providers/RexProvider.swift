@@ -118,7 +118,7 @@ public actor RexProvider: TerminalProvider {
                         descriptors.append(TerminalDescriptor(id: id, providerID: identity.id, spaceID: spaceID,
                                                               title: title, kind: "terminal", state: "unknown",
                                                               layoutID: layoutID))
-                        if pendingProcesses.count < 16 { pendingProcesses.append((id, native)) }
+                        if pendingProcesses.count < 64 { pendingProcesses.append((id, native)) }
                     }
                 }
             }
@@ -129,7 +129,8 @@ public actor RexProvider: TerminalProvider {
                 let foreground = info["foreground"]
                 // argv0 is how a program names itself; Rex's `name` is the
                 // executable's file name, which differs for wrappers.
-                let processName = foreground["argv0"].string ?? foreground["name"].string
+                let rawProcessName = foreground["argv0"].string ?? foreground["name"].string
+                let processName = rawProcessName.map { $0.contains("/") ? URL(fileURLWithPath: $0).lastPathComponent : $0 }
                 let cwd = foreground["cwd"].string
                 let pid = foreground["pid"].int
                 let state = info["last_exit"].object == nil ? "running" : "exited"
@@ -377,15 +378,19 @@ public actor RexProvider: TerminalProvider {
         _ = try? await terminals(spaceID: ref.space)
     }
 
-    /// Starts a fixed command in a new block of an existing Rex session. The
+    /// Starts a fixed command in a new window of an existing Rex session. The
     /// caller supplies an argv, never a shell string.
     public func start(spaceID: String, command: [String], cwd: String?) async throws -> TerminalDescriptor {
         guard !command.isEmpty, command.count <= 16, command.allSatisfy({ !$0.contains("\u{0}") && $0.utf8.count <= 4_096 }) else {
             throw BridgeError("invalid_input", "Invalid start command.", status: 400)
         }
         let session = try await nativeSession(for: spaceID)
+        var resolvedCommand = command
+        if isLocalHost, let resolved = Self.resolveLocalExecutable(command[0]) {
+            resolvedCommand[0] = resolved
+        }
         let options: [String: JSONValue] = [
-            "command": .array(command.map { .string($0) }),
+            "command": .array(resolvedCommand.map { .string($0) }),
             "cwd": .string(cwd ?? ""),
             "interactive": .bool(true)
         ]
@@ -393,19 +398,20 @@ public actor RexProvider: TerminalProvider {
             "flavor": .string("com.superlogical.terminal.shell"),
             "options": .object(options)
         ])])
-        let split: [String: JSONValue] = [
-            "session_id": .string(session), "direction": .string("horizontal"), "side": .string("after"),
-            "layout": layout, "focus": .bool(false)
-        ]
+        let window: [String: JSONValue] = ["session_id": .string(session), "layout": layout, "focus": .bool(false)]
         var blockID: String?
         do {
-            let result = try await client.request("session.new_split", split)
-            blockID = result["block_ids"].array?.first?.string
-        } catch let failure as BridgeError where failure.code == "conflict" || failure.code == "not_found" {
-            let window: [String: JSONValue] = ["session_id": .string(session), "layout": layout, "focus": .bool(false)]
             let result = try await client.request("session.new_window", window)
             blockID = result["block_ids"].array?.first?.string
+                ?? result["window"]["block_ids"].array?.first?.string
                 ?? result["initial_windows"].array?.first?["block_ids"].array?.first?.string
+        } catch let failure as BridgeError where failure.code == "conflict" || failure.code == "not_found" {
+            let split: [String: JSONValue] = [
+                "session_id": .string(session), "direction": .string("horizontal"), "side": .string("after"),
+                "layout": layout, "focus": .bool(false)
+            ]
+            let result = try await client.request("session.new_split", split)
+            blockID = result["block_ids"].array?.first?.string
         }
         guard let blockID, let space = try await spaces().first(where: { $0.id == spaceID }) else {
             throw BridgeError("outcome_unknown", "Rex did not confirm the new terminal.", status: 409)
@@ -417,6 +423,22 @@ public actor RexProvider: TerminalProvider {
         }
         return TerminalDescriptor(id: terminalID, providerID: identity.id, spaceID: spaceID, title: "Terminal",
                                   kind: "terminal", state: "unknown")
+    }
+
+    private static func resolveLocalExecutable(_ program: String) -> String? {
+        guard !program.isEmpty, !program.contains("/") else { return nil }
+        let envPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":").map(String.init)
+        let homeBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+        let searchPaths = envPaths + [homeBin, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        var seen = Set<String>()
+        for dir in searchPaths where !dir.isEmpty && seen.insert(dir).inserted {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent(program).path
+            if FileManager.default.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
     }
 
     private func title(for terminalID: String) async -> String? {

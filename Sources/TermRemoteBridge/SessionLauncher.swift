@@ -5,7 +5,13 @@ import TermRemoteCore
 /// Opens a new terminal running a fixed agent command inside one approved desktop workspace.
 /// Folders come only from the workspace itself; a client picks a root by its opaque ID, never by host path.
 public actor SessionLauncher {
+    private enum WorkspaceTarget {
+        case cmux(JSONValue)
+        case rex(SpaceDescriptor)
+    }
+
     private let cmux: any CmuxControlling
+    private let rex: RexProvider?
     private let files: ProjectFilePolicy
     private let home: URL
     private let mutations: MutationLedger
@@ -16,8 +22,8 @@ public actor SessionLauncher {
     static let listingLimit = 500
 
     public init(cmux: any CmuxControlling, home: URL, mutations: MutationLedger, sessions: @escaping @Sendable () async throws -> [SessionDescriptor],
-                sharedRoots: @escaping @Sendable () -> [URL] = { [] }) {
-        self.cmux = cmux; self.home = home.resolvingSymlinksInPath().standardizedFileURL
+                sharedRoots: @escaping @Sendable () -> [URL] = { [] }, rex: RexProvider? = nil) {
+        self.cmux = cmux; self.rex = rex; self.home = home.resolvingSymlinksInPath().standardizedFileURL
         files = ProjectFilePolicy(home: home); self.mutations = mutations; self.sessions = sessions; self.sharedRoots = sharedRoots
     }
 
@@ -71,23 +77,38 @@ public actor SessionLauncher {
                                                  workspaceID: workspace, capability: .conversationStart) {
             return try await replay(prior, access: access)
         }
-        // The folder and the grant are read again after the durable write, right before cmux acts.
+        // The folder and the grant are read again after the durable write, right before cmux/Rex acts.
         let target = try await folder(workspaceID: workspace, rootID: request.rootID, path: request.path)
-        let row = try await workspaceRow(workspace)
+        let workspaceTarget = try await resolveWorkspace(workspace)
         try await access.require(.conversationStart, workspace: workspace)
         do {
-            var params: [String: JSONValue] = [
-                "workspace_id": .string(workspace), "type": .string("terminal"), "working_directory": .string(target.path),
-                "initial_input": .string(commandLine.line(request.agent, prompt: prompt) + "\r"), "focus": .bool(false)]
-            if row["backend"].string == "cmux-tui" {
-                // A daemon runs the fixed command itself and deduplicates by key, so a retried write cannot open two terminals.
-                params["launch_agent"] = .string(request.agent.rawValue)
-                if let prompt { params["launch_prompt"] = .string(prompt) }
-                params["operation_key"] = .string(IdentityCryptography().digest(Data((access.clientID + ":" + request.operationID.uuidString).utf8)))
-            }
-            let result = try await cmux.request("surface.create", params: params)
-            guard let surface = result["surface_id"].string, UUID(uuidString: surface) != nil else {
-                throw BridgeError("outcome_unknown", "cmux did not confirm the new terminal; check the workspace before trying again.", status: 409)
+            let surface: String
+            switch workspaceTarget {
+            case .cmux(let row):
+                var params: [String: JSONValue] = [
+                    "workspace_id": .string(workspace), "type": .string("terminal"), "working_directory": .string(target.path),
+                    "initial_input": .string(commandLine.line(request.agent, prompt: prompt) + "\r"), "focus": .bool(false)]
+                if row["backend"].string == "cmux-tui" {
+                    // A daemon runs the fixed command itself and deduplicates by key, so a retried write cannot open two terminals.
+                    params["launch_agent"] = .string(request.agent.rawValue)
+                    if let prompt { params["launch_prompt"] = .string(prompt) }
+                    params["operation_key"] = .string(IdentityCryptography().digest(Data((access.clientID + ":" + request.operationID.uuidString).utf8)))
+                }
+                let result = try await cmux.request("surface.create", params: params)
+                guard let id = result["surface_id"].string, UUID(uuidString: id) != nil else {
+                    throw BridgeError("outcome_unknown", "cmux did not confirm the new terminal; check the workspace before trying again.", status: 409)
+                }
+                surface = id
+            case .rex(let space):
+                guard let rex else {
+                    throw BridgeError("not_found", "The workspace no longer exists.", status: 404)
+                }
+                let argv = commandLine.arguments(request.agent, prompt: prompt)
+                let created = try await rex.start(spaceID: space.id, command: argv, cwd: target.path)
+                guard UUID(uuidString: created.id) != nil else {
+                    throw BridgeError("outcome_unknown", "Rex did not confirm the new terminal; check the workspace before trying again.", status: 409)
+                }
+                surface = created.id
             }
             let receipt = try await mutations.complete(clientID: access.clientID, operationID: request.operationID)
             return StartSessionReceipt(operationID: receipt.operationID, accepted: receipt.accepted, surfaceID: surface.lowercased())
@@ -115,12 +136,20 @@ public actor SessionLauncher {
     /// they are not exempt from the policy below, so a folder the owner cannot normally open stays out.
     func roots(workspaceID: String) async throws -> [(id: String, url: URL)] {
         let workspace = workspaceID.lowercased()
-        let row = try await workspaceRow(workspace)
+        let target = try await resolveWorkspace(workspace)
         let conversations = try await sessions().filter { $0.workspaceID?.lowercased() == workspace }
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-        let terminals = (row["directories"].array ?? []).map(\.string)
+        let candidates: [String?]
+        switch target {
+        case .cmux(let row):
+            let terminals = (row["directories"].array ?? []).map(\.string)
+            candidates = sharedRoots().map(\.path) + [row["current_directory"].string] + conversations.map(\.cwd) + terminals
+        case .rex(let space):
+            let terminals = (try? await rex?.terminals(spaceID: space.id)) ?? []
+            candidates = sharedRoots().map(\.path) + conversations.map(\.cwd) + terminals.map(\.workingDirectory)
+        }
         var found: [(id: String, url: URL)] = []
-        for candidate in sharedRoots().map(\.path) + [row["current_directory"].string] + conversations.map(\.cwd) + terminals {
+        for candidate in candidates {
             guard let candidate, !candidate.isEmpty, let url = try? files.projectRoot(candidate),
                   !found.contains(where: { $0.url.path == url.path }) else { continue }
             var isDirectory: ObjCBool = false
@@ -131,13 +160,23 @@ public actor SessionLauncher {
         return found
     }
 
-    private func workspaceRow(_ workspace: String) async throws -> JSONValue {
+    private func resolveWorkspace(_ workspace: String) async throws -> WorkspaceTarget {
         guard UUID(uuidString: workspace) != nil else { throw BridgeError("invalid_input", "Use an explicit workspace UUID.") }
-        let rows = try await cmux.request("workspace.list", params: [:])["workspaces"].array ?? []
-        guard let row = rows.first(where: { $0["id"].string?.lowercased() == workspace.lowercased() }) else {
-            throw BridgeError("not_found", "The workspace no longer exists.", status: 404)
+        let cmuxRows: [JSONValue]
+        if rex != nil {
+            cmuxRows = (try? await cmux.request("workspace.list", params: [:])["workspaces"].array) ?? []
+        } else {
+            cmuxRows = try await cmux.request("workspace.list", params: [:])["workspaces"].array ?? []
         }
-        return row
+        if let row = cmuxRows.first(where: { $0["id"].string?.lowercased() == workspace.lowercased() }) {
+            return .cmux(row)
+        }
+        if let rex,
+           let spaces = try? await rex.spaces(),
+           let space = spaces.first(where: { $0.id.lowercased() == workspace.lowercased() }) {
+            return .rex(space)
+        }
+        throw BridgeError("not_found", "The workspace no longer exists.", status: 404)
     }
 
     private func normalized(_ path: String) -> String {

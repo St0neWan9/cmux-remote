@@ -162,7 +162,8 @@ public struct BridgeRouter: Sendable {
                     var rows = (listing["workspaces"].array ?? []).filter { allowed($0["id"].string, current) }
                     // Provider spaces join the list only for clients that can open terminals; older
                     // clients keep the cmux-only shape they know how to mirror.
-                    if let providers, current.scope.capabilities.contains(.terminalView),
+                    if let providers,
+                       (current.scope.capabilities.contains(.terminalView) || current.scope.capabilities.contains(.conversationStart)),
                        let spaces = try? await providers.spaces(providerID: nil) {
                         var seen = Set(rows.compactMap { $0["id"].string?.lowercased() })
                         for space in spaces.spaces where current.scope.workspaces.contains(space.id.lowercased())

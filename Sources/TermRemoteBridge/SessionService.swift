@@ -481,25 +481,39 @@ public actor SessionService {
     /// Reads only a transcript-bound image; project bytes additionally require project-read authority.
     public func image(id: String, referenceID: String, generation: String, discovered: Bool = false, access: SessionAccess? = nil) async throws -> Data {
         let record = try await authorizedRecord(id, capability: .conversationRead, discovered: discovered, access: access)
+        let path: String
+        let image: TranscriptImageRecord
+        let projectRoot: String?
         if record.source == "rex" {
             guard let rex else { throw BridgeError("image_unavailable", "No recorded image is available.", status: 404) }
-            let bytes = try await rex.image(id, referenceID: referenceID, generation: generation)
-            try await recheck(record, capability: .conversationRead, access: access)
-            return bytes
+            let resolved = try await rex.imageRecord(id, referenceID: referenceID, generation: generation)
+            path = resolved.transcript
+            image = resolved.record
+            projectRoot = resolved.cwd ?? record.descriptor.cwd
+        } else {
+            guard let transcriptPath = record.transcript else { throw BridgeError("image_unavailable", "No recorded image is available.", status: 404) }
+            path = transcriptPath
+            image = try await reader.image(path: path, agent: record.descriptor.agent, referenceID: referenceID, generation: generation)
+            projectRoot = record.descriptor.cwd
         }
-        guard let path = record.transcript else { throw BridgeError("image_unavailable", "No recorded image is available.", status: 404) }
-        let image = try await reader.image(path: path, agent: record.descriptor.agent, referenceID: referenceID, generation: generation)
         let bytes: Data
         let required: [ClientCapability]
         switch image.source {
-        case .recorded(let data): bytes = data; required = [.conversationRead]
+        case .recorded(let data):
+            bytes = data; required = [.conversationRead]
+        case .transcriptMedia(let mediaPath):
+            required = [.conversationRead]
+            let reading = Task.detached { try TranscriptMediaReader().read(transcript: path, mediaPath: mediaPath) }
+            bytes = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
         case .projectPath(let referenced):
-            if record.descriptor.id.hasPrefix("tui:"), let data = try await cmux.request("conversation.image.read", params: ["session_id": .string(record.descriptor.id), "path": .string(referenced)])["data_b64"].string, let decoded = Data(base64Encoded: data) {
+            if record.source != "rex", record.descriptor.id.hasPrefix("tui:"),
+               let data = try await cmux.request("conversation.image.read", params: ["session_id": .string(record.descriptor.id), "path": .string(referenced)])["data_b64"].string,
+               let decoded = Data(base64Encoded: data) {
                 bytes = decoded; required = [.conversationRead]
             } else {
                 required = [.conversationRead, .projectRead]
                 try await access?.require(.projectRead, workspace: record.descriptor.workspaceID)
-                guard let root = record.descriptor.cwd else { throw BridgeError("file_forbidden", "No approved project is available.", status: 403) }
+                guard let root = projectRoot else { throw BridgeError("file_forbidden", "No approved project is available.", status: 403) }
                 let policy = files
                 let reading = Task.detached { try ProjectImageReader(policy: policy).read(root: root, referencedPath: referenced) }
                 bytes = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
@@ -508,7 +522,11 @@ public actor SessionService {
         }
         let decoding = Task.detached { try HistoricalImageProjection().preview(bytes) }
         let result = try await withTaskCancellationHandler { try await decoding.value } onCancel: { decoding.cancel() }
-        _ = try await reader.image(path: path, agent: record.descriptor.agent, referenceID: referenceID, generation: generation)
+        if record.source == "rex" {
+            _ = try await rex?.imageRecord(id, referenceID: referenceID, generation: generation)
+        } else {
+            _ = try await reader.image(path: path, agent: record.descriptor.agent, referenceID: referenceID, generation: generation)
+        }
         try await recheck(record, capabilities: required, access: access)
         try Task.checkCancellation()
         return result

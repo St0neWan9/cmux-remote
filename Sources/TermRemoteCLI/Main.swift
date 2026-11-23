@@ -133,8 +133,6 @@ struct Main {
                 mac = companion
             } else { mac = nil }
             let allowedDirectories = AllowedDirectoryRepository(directory: state.directory)
-            let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
-                                           sharedRoots: { allowedDirectories.load() })
             let mirrors = RemoteMirrorService(cmux: cmux, mutations: mutations)
             let registry = ProviderRegistry()
             if let localDesktop {
@@ -172,6 +170,8 @@ struct Main {
                     hookSpool: RexHookSpool(directory: state.directory.appendingPathComponent("rex-hooks", isDirectory: true)),
                     antigravityRoot: antigravityRoot))
             }
+            let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
+                                           sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)
             let providers = ProviderDirectory(registry: registry)
             let router = BridgeRouter(service: service, authority: authority, legacyToken: options.contains("legacy") ? try state.token() : nil,
                                       mirrors: mirrors, launcher: launcher, providers: providers)

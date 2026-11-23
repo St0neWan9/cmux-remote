@@ -24,6 +24,19 @@ struct AgentCommandLine: Sendable {
         return agent.command + " " + quoted(argument(prompt))
     }
 
+    /// Fixed argv array for providers that exec directly without a shell (such as Rex).
+    func arguments(_ agent: LaunchAgent, prompt: String?) -> [String] {
+        var argv = agent.command.split(separator: " ").map(String.init)
+        guard let prompt else { return argv }
+        if agent == .antigravity {
+            argv.append("--prompt-interactive")
+            argv.append(prompt)
+        } else {
+            argv.append(argument(prompt))
+        }
+        return argv
+    }
+
     /// A single word could name a subcommand (`codex login`) and a leading dash an option; a leading space is neither.
     func argument(_ prompt: String) -> String {
         prompt.hasPrefix("-") || !prompt.contains(where: \.isWhitespace) ? " " + prompt : prompt
