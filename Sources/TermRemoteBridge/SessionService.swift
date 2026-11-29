@@ -506,7 +506,9 @@ public actor SessionService {
             let reading = Task.detached { try TranscriptMediaReader().read(transcript: path, mediaPath: mediaPath) }
             bytes = try await withTaskCancellationHandler { try await reading.value } onCancel: { reading.cancel() }
         case .projectPath(let referenced):
-            if record.source != "rex", record.descriptor.id.hasPrefix("tui:"),
+            if record.source == "rex", let rex, let data = try await rex.attachmentImage(id, path: referenced) {
+                bytes = data; required = [.conversationRead]
+            } else if record.source != "rex", record.descriptor.id.hasPrefix("tui:"),
                let data = try await cmux.request("conversation.image.read", params: ["session_id": .string(record.descriptor.id), "path": .string(referenced)])["data_b64"].string,
                let decoded = Data(base64Encoded: data) {
                 bytes = decoded; required = [.conversationRead]
@@ -576,7 +578,6 @@ public actor SessionService {
             guard record.descriptor.kind != "terminal" else {
                 throw BridgeError("unsupported", "Use the terminal input route for a Rex terminal.", status: 422)
             }
-            guard request.attachments.isEmpty else { throw BridgeError("unsupported", "This Rex conversation does not accept image attachments.", status: 422) }
             guard record.descriptor.writable, let workspace = record.descriptor.workspaceID else {
                 throw BridgeError("read_only", "This Rex conversation has no verified running terminal.", status: 409)
             }
@@ -584,12 +585,14 @@ public actor SessionService {
             if let receipt = try await begin(request.operationID, signature: signature, workspace: workspace,
                                              capability: .conversationControl, legacySignature: legacySignature, access: access) { return receipt }
             let queueContext = await sendQueueContext(id: id, record: record)
+            let operationKey = IdentityCryptography().digest(Data(((access?.clientID ?? "owner") + ":" + request.operationID.uuidString).utf8))
             do {
-                try await rex.sendText(id, text: request.text) {
+                try await rex.sendText(id, text: request.text, attachments: attachments,
+                                       operationID: request.operationID, storageKey: operationKey) {
                     try await access?.require(.conversationControl, workspace: workspace)
                 }
                 let receipt = try await complete(request.operationID, access: access)
-                if queueContext.shouldQueue {
+                if queueContext.shouldQueue, !request.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     await queuedPrompts.recordSend(
                         sessionID: id, id: request.operationID.uuidString, text: request.text,
                         afterSeq: queueContext.afterSeq, generation: queueContext.generation,
@@ -623,6 +626,8 @@ public actor SessionService {
     }
 
     private func sendQueueContext(id: String, record: Record) async -> (shouldQueue: Bool, afterSeq: Int?, generation: String?, knownUserIDs: Set<String>) {
+        // Only Antigravity exposes a queued-prompt bar while a turn runs; Claude submits directly.
+        guard record.descriptor.agent == "antigravity" else { return (false, nil, nil, []) }
         var shouldQueue = record.descriptor.state.hasPrefix("working")
         if !shouldQueue { shouldQueue = await queuedPrompts.hasEntries(sessionID: id) }
         guard let path = record.transcript,
@@ -641,9 +646,10 @@ public actor SessionService {
     }
 
     private func attachQueuedPrompts(id: String, record: Record, snapshot: ConversationSnapshot) async -> ConversationSnapshot {
+        guard record.descriptor.agent == "antigravity" else { return snapshot }
         let working = record.descriptor.state.hasPrefix("working") || snapshot.currentTurnCompleted == false
         let hasQueued = await queuedPrompts.hasEntries(sessionID: id)
-        if record.descriptor.agent == "antigravity", record.descriptor.writable, (working || hasQueued) {
+        if record.descriptor.writable, (working || hasQueued) {
             if record.source == "rex", let rex, let rows = try? await rex.screenRows(id) {
                 await queuedPrompts.observeScreen(sessionID: id, extraction: AntigravityQueuedScreenExtractor().extract(lines: rows))
             } else if record.source != "rex", let surface = record.descriptor.surfaceID,

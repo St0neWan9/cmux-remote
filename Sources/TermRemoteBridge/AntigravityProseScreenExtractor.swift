@@ -85,7 +85,15 @@ public struct AntigravityProseScreenExtractor: Sendable {
         if lower.contains("esc to cancel") { return true }
         if AntigravityQueuedScreenExtractor.isQueuedEditHint(trimmed) { return true }
         if trimmed == ">" { return true }
+        if isPastedPath(trimmed) { return true }
         return false
+    }
+
+    static func isPastedPath(_ trimmed: String) -> Bool {
+        guard trimmed.count >= 3, trimmed.hasPrefix("'"), trimmed.hasSuffix("'") else { return false }
+        let inner = trimmed.dropFirst().dropLast()
+        guard inner.hasPrefix("/") else { return false }
+        return !inner.contains("  ") && inner.allSatisfy { !$0.isNewline }
     }
 
     static func isBoundary(_ row: String) -> Bool {

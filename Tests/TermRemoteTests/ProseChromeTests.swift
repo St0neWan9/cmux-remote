@@ -106,4 +106,36 @@ import CmuxAgentChat
         let text = AgentChatProseScreenExtractor().extract(lines: screen, agentKind: .claude)
         #expect(text == "- a hyphenated list item keeps its text.")
     }
+    /// A multi-line composer draft (>4 rows above the footer), a default-mode task footer (`↓ to manage`),
+    /// or a visible `◯` background-agent roster without a footer must never leak background tasks into the preview.
+    @Test func backgroundAgentRosterNeverLeaksWithWrappedDraftOrNoModeFooter() {
+        let wrappedDraftScreen = [
+            "  各路完成后我会逐个汇报结果和 PR 链接。",
+            "",
+            "✻ Waiting for 12 background agents to finish",
+            "",
+            "──────────────────────────────────────────────────────────────────",
+            "❯ 第一行草稿内容",
+            "  第二行草稿内容",
+            "  第三行草稿内容",
+            "  第四行草稿内容",
+            "  第五行草稿内容",
+            "──────────────────────────────────────────────────────────────────",
+            "  13 background tasks · ↓ to manage",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose       正在编写 br… 25m 53s · ↓ 356.4k tokens",
+            "  ◯ general-purpose       正在编写 pa… 25m 39s · ↓ 311.8k tokens",
+            "  ↓ 5 more",
+        ]
+        #expect(AgentChatProseScreenExtractor().extract(lines: wrappedDraftScreen, agentKind: .claude) == nil)
+
+        let rosterWithoutFooter = [
+            "  ⏺ main",
+            "  ◯ general-purpose       正在编写 br… 25m 53s · ↓ 356.4k tokens",
+            "  ◯ general-purpose       正在编写 pa… 25m 39s · ↓ 311.8k tokens",
+            "  ↓ 5 more",
+        ]
+        #expect(AgentChatProseScreenExtractor().extract(lines: rosterWithoutFooter, agentKind: .claude) == nil)
+    }
 }

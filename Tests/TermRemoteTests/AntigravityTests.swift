@@ -536,4 +536,63 @@ import CmuxAgentChat
             }
         }
     }
+
+    @Test func parsesPastedTuiImageAttachmentsAndHidesPastedPathsInLivePreview() async throws {
+        let directory = try temporary(); defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("transcript_full.jsonl")
+        let convHash = String(repeating: "a", count: 64)
+        let opHash = String(repeating: "b", count: 64)
+        let imagePath = "/Users/fixture/.local/state/term-remote/tui-images/\(convHash)/\(opHash)/0.jpeg"
+        let rows: [[String: Any]] = [
+            [
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-11-29T14:00:00Z",
+                "content": "<USER_REQUEST>\n'\(imagePath)' 看看这张图\n</USER_REQUEST>"
+            ],
+            [
+                "step_index": 1,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-11-29T14:01:00Z",
+                "content": "<USER_REQUEST>\n'\(imagePath)'\n</USER_REQUEST>"
+            ]
+        ]
+        var payload = Data()
+        for row in rows {
+            payload.append(try JSONSerialization.data(withJSONObject: row))
+            payload.append(10)
+        }
+        try payload.write(to: file)
+
+        let snapshot = try await TranscriptReader().history(path: file.path, agent: "antigravity", beforeSeq: nil, limit: 100)
+        let attachments = snapshot.messages.compactMap { message -> ChatAttachment? in
+            if case .attachment(let attachment) = message.kind { return attachment }
+            return nil
+        }
+        #expect(attachments.count == 2)
+        #expect(attachments.allSatisfy { $0.media == .image && $0.hostPath == imagePath && $0.displayName == "0.jpeg" })
+        let userProse = snapshot.messages.compactMap { message -> String? in
+            if message.role == .user, case .prose(let prose) = message.kind { return prose.text }
+            return nil
+        }
+        #expect(userProse == ["看看这张图"])
+        #expect(snapshot.images?.count == 2)
+
+        // AntigravityProseScreenExtractor must skip a pasted image path line rather than leaking it into preview.
+        let screen = [
+            "● Explored 1 file",
+            "Reading the screenshot.",
+            "'\(imagePath)'",
+            "⣷  Thinking...",
+            "────────────────────────────────────────────────────────",
+            ">",
+            "────────────────────────────────────────────────────────",
+            "esc to cancel                               auto · Gemini 4 Neon · high"
+        ]
+        #expect(AntigravityProseScreenExtractor().extract(lines: screen) == "Reading the screenshot.")
+    }
 }

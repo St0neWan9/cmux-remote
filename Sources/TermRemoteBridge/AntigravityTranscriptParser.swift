@@ -93,6 +93,7 @@ public struct AntigravityTranscriptParser: Sendable {
         timestamp: Date,
         emit: (ChatMessage) -> Void
     ) {
+        var emittedPaths = Set<String>()
         if let media = root["media"] as? [[String: Any]] {
             for (index, item) in media.enumerated() {
                 guard let uri = item["uri"] as? String, !uri.isEmpty else { continue }
@@ -100,6 +101,7 @@ public struct AntigravityTranscriptParser: Sendable {
                 let category: ChatAttachment.Media = mime.hasPrefix("image/") ? .image : .file
                 let path = uri.hasPrefix("file://") ? (URL(string: uri)?.path ?? uri) : uri
                 let name = URL(fileURLWithPath: path).lastPathComponent
+                emittedPaths.insert(path)
                 emit(ChatMessage(
                     id: "\(stepID)#media-\(index)",
                     seq: seq,
@@ -112,13 +114,88 @@ public struct AntigravityTranscriptParser: Sendable {
         guard let rawContent = root["content"] as? String else { return }
         let cleaned = Self.extractUserRequest(from: rawContent)
         guard !cleaned.isEmpty else { return }
+        let extracted = Self.extractLeadingImageAttachments(from: cleaned)
+        for (index, attachment) in extracted.attachments.enumerated() {
+            if let path = attachment.hostPath, !emittedPaths.insert(path).inserted { continue }
+            emit(ChatMessage(
+                id: "\(stepID)#attachment-\(index)",
+                seq: seq,
+                role: .user,
+                timestamp: timestamp,
+                kind: .attachment(attachment)
+            ))
+        }
+        guard !extracted.remainingProse.isEmpty else { return }
         emit(ChatMessage(
             id: stepID,
             seq: seq,
             role: .user,
             timestamp: timestamp,
-            kind: .prose(ChatProse(text: truncateBody(cleaned)))
+            kind: .prose(ChatProse(text: truncateBody(extracted.remainingProse)))
         ))
+    }
+
+    /// Extracts leading pasted attachment paths (from `tui-images` or clipboard pastes) from a user prompt
+    /// so image sends appear as attachment bubbles even when the CLI keeps literal paths in text.
+    static func extractLeadingImageAttachments(from text: String) -> (attachments: [ChatAttachment], remainingProse: String) {
+        var cursor = text.startIndex
+        var attachments: [ChatAttachment] = []
+        while cursor < text.endIndex, attachments.count < 4 {
+            while cursor < text.endIndex, text[cursor].isWhitespace {
+                cursor = text.index(after: cursor)
+            }
+            guard cursor < text.endIndex else { break }
+            let token: String
+            let nextCursor: String.Index
+            if text[cursor] == "'" {
+                var scan = text.index(after: cursor)
+                var unescaped = ""
+                var closed = false
+                while scan < text.endIndex {
+                    if text[scan] == "'" {
+                        let afterQuote = text.index(after: scan)
+                        if text[afterQuote...].hasPrefix("\\''") {
+                            unescaped.append("'")
+                            scan = text.index(afterQuote, offsetBy: 3)
+                            continue
+                        }
+                        closed = true
+                        scan = afterQuote
+                        break
+                    }
+                    unescaped.append(text[scan])
+                    scan = text.index(after: scan)
+                }
+                guard closed, scan == text.endIndex || text[scan].isWhitespace else { break }
+                token = unescaped
+                nextCursor = scan
+            } else {
+                var scan = cursor
+                while scan < text.endIndex, !text[scan].isWhitespace {
+                    scan = text.index(after: scan)
+                }
+                token = String(text[cursor..<scan])
+                nextCursor = scan
+            }
+            guard isPastedAttachmentImagePath(token) else { break }
+            let name = URL(fileURLWithPath: token).lastPathComponent
+            attachments.append(ChatAttachment(media: .image, displayName: name.isEmpty ? nil : name, hostPath: token))
+            cursor = nextCursor
+        }
+        guard !attachments.isEmpty else { return ([], text) }
+        let remaining = String(text[cursor...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (attachments, remaining)
+    }
+
+    private static func isPastedAttachmentImagePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        guard ["png", "jpeg", "jpg"].contains(ext) else { return false }
+        if path.range(of: #"/tui-images/[0-9a-f]{64}/[0-9a-fA-F-]+/\d+\.(?:png|jpe?g)$"#, options: .regularExpression) != nil {
+            return true
+        }
+        let basename = URL(fileURLWithPath: path).lastPathComponent
+        return basename.range(of: #"^clipboard-\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-fA-F]{8}\.(?:png|jpe?g)$"#, options: .regularExpression) != nil
     }
 
     // MARK: - Planner Response

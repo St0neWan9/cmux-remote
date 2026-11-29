@@ -752,7 +752,7 @@ final class ConversationModel {
             try await restorePendingSend()
             guard pendingSend == nil else { return }
             let request = SendRequest(text: draft, attachments: imageDraft.images)
-            let sendsIntoQueue = hasActiveResponse && request.attachments.isEmpty
+            let sendsIntoQueue = session.agent == "antigravity" && hasActiveResponse && request.attachments.isEmpty
             pendingSend = request; sent = request
             if sendsIntoQueue {
                 // While a turn is already running, show the prompt in the queue bar above the composer

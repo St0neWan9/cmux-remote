@@ -16,6 +16,8 @@ public actor RexConversationSource {
     private let reader: TranscriptReader
     private let roots: [URL]
     private let hookSpool: RexHookSpool?
+    private let attachments: TuiAttachmentStore?
+    private let submitDelay: Duration
     /// Whether shell-only Rex blocks join the session list. Off until the phone
     /// has a way to present a terminal without a conversation.
     private let showsUnboundTerminals: Bool
@@ -29,13 +31,16 @@ public actor RexConversationSource {
 
     public init(provider: RexProvider, home: URL, transcriptRoots: [URL], reader: TranscriptReader,
                 hookSpool: RexHookSpool? = nil, showsUnboundTerminals: Bool = false,
-                antigravityRoot: URL? = nil, antigravityRegistry: AntigravityProcessRegistry? = nil) {
+                antigravityRoot: URL? = nil, antigravityRegistry: AntigravityProcessRegistry? = nil,
+                attachments: TuiAttachmentStore? = nil, submitDelay: Duration = .milliseconds(100)) {
         self.provider = provider
         self.registry = ClaudeProcessRegistry(home: home)
         self.antigravity = antigravityRegistry ?? AntigravityProcessRegistry(home: home, root: antigravityRoot)
         self.reader = reader
         self.roots = transcriptRoots.map { $0.resolvingSymlinksInPath().standardizedFileURL }
         self.hookSpool = hookSpool
+        self.attachments = attachments
+        self.submitDelay = submitDelay
         self.modelCatalog = ModelChoiceCatalog(home: home)
         self.showsUnboundTerminals = showsUnboundTerminals
     }
@@ -183,6 +188,10 @@ public actor RexConversationSource {
         return (entry.transcript, entry.descriptor.cwd, record)
     }
 
+    public func attachmentImage(_ id: String, path: String) throws -> Data? {
+        try attachments?.image(conversation: id, path: path)
+    }
+
     public func image(_ id: String, referenceID: String, generation: String) async throws -> Data {
         let resolved = try await imageRecord(id, referenceID: referenceID, generation: generation)
         switch resolved.record.source {
@@ -191,7 +200,10 @@ public actor RexConversationSource {
         case .transcriptMedia(let mediaPath):
             let data = try TranscriptMediaReader().read(transcript: resolved.transcript, mediaPath: mediaPath)
             return try HistoricalImageProjection().preview(data)
-        case .projectPath:
+        case .projectPath(let referenced):
+            if let data = try attachments?.image(conversation: id, path: referenced) {
+                return try HistoricalImageProjection().preview(data)
+            }
             throw BridgeError("image_unavailable", "This Rex image is not recorded in its transcript.", status: 404)
         }
     }
@@ -229,30 +241,58 @@ public actor RexConversationSource {
         return snapshot.text.components(separatedBy: .newlines)
     }
 
-    public func sendText(_ id: String, text: String,
+    public func sendText(_ id: String, text: String, attachments images: [JSONValue] = [],
+                         operationID: UUID = UUID(), storageKey: String? = nil,
                          authorize: @Sendable () async throws -> Void) async throws {
         let described = try await entry(id).descriptor
         guard described.kind != "terminal" else {
             throw BridgeError("unsupported", "Use the terminal input route for a Rex terminal.", status: 422)
         }
+        guard !text.isEmpty || !images.isEmpty, text.utf8.count <= 65_536,
+              text.unicodeScalars.allSatisfy({ $0.value >= 32 && !(127...159).contains($0.value) || $0 == "\n" || $0 == "\t" }) else {
+            throw BridgeError("invalid_input", "Use bounded prompt text without terminal control characters.")
+        }
         let terminal = try await requireLive(id)
         let providerName = entries[id]?.descriptor.agent ?? "claude"
-        guard try await promptIsEmpty(terminal, agent: providerName) else {
+        let (empty, pasteEnabled) = try await promptInputState(terminal, agent: providerName)
+        guard empty else {
             throw BridgeError("input_busy", "The Rex agent has a draft or an open question. Resolve it first.", status: 409)
         }
         try await authorize()
-        try await provider.write(terminalID: terminal, data: text + "\r")
+        let imagePaths: [String]
+        if images.isEmpty {
+            imagePaths = []
+        } else {
+            guard await provider.localHost, let attachments else {
+                throw BridgeError("unsupported", "This Rex conversation does not accept image attachments.", status: 422)
+            }
+            imagePaths = try attachments.save(images, conversation: id, operation: operationID, storageKey: storageKey)
+        }
+        let content = (imagePaths + (text.isEmpty ? [] : [text])).joined(separator: " ")
+        let payload = pasteEnabled ? "\u{1b}[200~" + content + "\u{1b}[201~" : content
+        // Write the prompt body first and send Return as a separate keypress after a brief beat:
+        // Claude Code (Ink) and Antigravity treat a multi-character or bracketed-paste chunk ending
+        // in `\r` as a paste and leave the prompt unsubmitted in the input box unless CR arrives alone.
+        try await provider.write(terminalID: terminal, data: payload)
+        if submitDelay > .zero {
+            try? await Task.sleep(for: submitDelay)
+        }
+        try await provider.write(terminalID: terminal, data: "\r")
     }
 
-    /// Whether the agent's input box holds nothing typed.
+    /// Whether the agent's input box holds nothing typed, and whether bracketed paste is enabled.
     ///
     /// The styled screen tells Claude's faint suggested prompt apart from a real draft; plain text
     /// cannot, so it is only the fallback and treats any text after the prompt as a draft.
-    private func promptIsEmpty(_ terminal: String, agent: String) async throws -> Bool {
+    private func promptInputState(_ terminal: String, agent: String) async throws -> (empty: Bool, pasteEnabled: Bool) {
         if let state = try? await provider.styledScreen(terminalID: terminal) {
-            return TuiPromptSafety().isEmpty(state, provider: agent)
+            return (TuiPromptSafety().isEmpty(state, provider: agent), state.pasteEnabled)
         }
-        return TuiPromptSafety().isEmpty(try await provider.snapshot(terminalID: terminal).text, provider: agent)
+        return (TuiPromptSafety().isEmpty(try await provider.snapshot(terminalID: terminal).text, provider: agent), false)
+    }
+
+    private func promptIsEmpty(_ terminal: String, agent: String) async throws -> Bool {
+        try await promptInputState(terminal, agent: agent).empty
     }
 
     public func interrupt(_ id: String, hard: Bool,

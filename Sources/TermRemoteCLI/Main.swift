@@ -168,7 +168,8 @@ struct Main {
                 await service.attachRex(RexConversationSource(
                     provider: rexForConversations, home: home, transcriptRoots: transcriptRoots, reader: reader,
                     hookSpool: RexHookSpool(directory: state.directory.appendingPathComponent("rex-hooks", isDirectory: true)),
-                    antigravityRoot: antigravityRoot))
+                    antigravityRoot: antigravityRoot,
+                    attachments: TuiAttachmentStore(directory: state.directory)))
             }
             let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
                                            sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)

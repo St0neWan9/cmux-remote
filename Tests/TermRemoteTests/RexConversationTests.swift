@@ -14,8 +14,8 @@ import TermRemoteBridge
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude/sessions"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let fakeClaude = root.appendingPathComponent("claude")
-        // An idle Claude shows its suggested next prompt as faint text in the empty input box.
-        try Data("#!/bin/sh\nprintf '❯\\302\\240\\033[2mtry this next\\033[0m\\n'\nexec -a claude /bin/sleep 300\n".utf8).write(to: fakeClaude)
+        // An idle Claude puts the terminal in no-echo mode and shows its suggested next prompt as faint text.
+        try Data("#!/bin/sh\nstty -echo 2>/dev/null || true\nprintf '❯\\302\\240\\033[2mtry this next\\033[0m\\n'\nexec -a claude /bin/sleep 300\n".utf8).write(to: fakeClaude)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeClaude.path)
         let fakeCodex = root.appendingPathComponent("codex")
         try Data("#!/bin/sh\nprintf '› \\n'\nexec -a codex /bin/sleep 300\n".utf8).write(to: fakeCodex)
@@ -140,7 +140,9 @@ import TermRemoteBridge
         let provider = RexProvider(endpoint: endpoint, label: "Rex fixture", mutations: MutationLedger())
         let source = RexConversationSource(provider: provider, home: home,
                                            transcriptRoots: [home.appendingPathComponent(".claude"), home.appendingPathComponent(".codex")],
-                                           reader: TranscriptReader(), hookSpool: RexHookSpool(directory: hookDirectory))
+                                           reader: TranscriptReader(), hookSpool: RexHookSpool(directory: hookDirectory),
+                                           attachments: TuiAttachmentStore(directory: root),
+                                           submitDelay: .zero)
         let rows = try await source.rows()
         let conversation = try #require(rows.first(where: { $0.descriptor.id == agentSession }))
         #expect(conversation.descriptor.agent == "claude")
@@ -196,6 +198,19 @@ import TermRemoteBridge
         }
         let sent = try await service.send(id: agentSession, request: SendRequest(text: "hello", operationID: UUID()))
         #expect(sent.accepted)
+        // Claude sends submit directly and never populate the Antigravity queued-prompt bar.
+        let afterClaudeSend = try await service.history(id: agentSession, beforeSeq: nil, limit: 20)
+        #expect(afterClaudeSend.queuedPrompts?.isEmpty ?? true)
+        // Sending an image attachment to a Rex conversation stores it privately (0600) and serves it back scoped to the session.
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGPQyrtDU8QwasGoBaMWjFowasGoBaMWjFowasGoBaMWDBULAFSk0ExUjkswAAAAAElFTkSuQmCC")!
+        let imageOp = UUID()
+        let imageSent = try await service.send(id: agentSession, request: SendRequest(text: "", operationID: imageOp, attachments: [.init(fileName: "shot.png", format: "png", data: png)]))
+        #expect(imageSent.accepted)
+        let imageFiles = FileManager.default.enumerator(at: root.appendingPathComponent("tui-images"), includingPropertiesForKeys: nil)!
+        let storedFile = try #require(imageFiles.compactMap { $0 as? URL }.first { $0.pathExtension == "png" })
+        #expect((try FileManager.default.attributesOfItem(atPath: storedFile.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(try await source.attachmentImage(agentSession, path: storedFile.path) == png)
+        #expect(try await source.attachmentImage("other-session", path: storedFile.path) == nil)
         let interrupted = try await service.interrupt(id: agentSession, request: InterruptRequest(hard: false, operationID: UUID()))
         #expect(interrupted.accepted)
 

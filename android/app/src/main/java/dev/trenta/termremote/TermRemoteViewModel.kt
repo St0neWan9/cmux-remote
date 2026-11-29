@@ -3303,7 +3303,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         if (text.isEmpty() || value.sending || _pendingOperation.value != null) return
         val scope = storeScope(current.connection)
         val operation = java.util.UUID.randomUUID().toString()
-        val sendsIntoQueue = value.activeResponse
+        val sendsIntoQueue = value.session.agent == "antigravity" && value.activeResponse
         viewModelScope.launch {
             _conversation.update { ui ->
                 if (ui == null) null

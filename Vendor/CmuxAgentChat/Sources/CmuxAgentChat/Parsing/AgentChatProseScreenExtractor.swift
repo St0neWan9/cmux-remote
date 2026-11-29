@@ -120,9 +120,10 @@ public struct AgentChatProseScreenExtractor: Sendable {
         // Nothing below the persistent mode bar can be the working line: Claude lists its background
         // agents there (`⏺ main`, `◯ general-purpose  Running … 9m 50s · ↓ 130k tokens`), and a roster
         // row carries a timer and throughput, so anchoring on it read the `⏺ main` row as the answer.
-        // The cut applies only to that layout, where the bar sits just under the composer's `❯` row.
+        // Walk up across multi-line composer drafts (not just a 4-row window) so a wrapped input box
+        // still finds its `❯` prompt and cuts off the roster below the mode bar.
         let footer = rows.lastIndex(where: isModeFooterLine).flatMap { bar in
-            rows[max(0, bar - 4)..<bar].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("❯") } ? bar : nil
+            hasComposerPrompt(above: bar, in: rows) ? bar : nil
         }
         let rows = Array(rows.prefix(footer ?? rows.count))
         // Tier 1: the spinner line carrying an elapsed timer and throughput,
@@ -145,6 +146,18 @@ public struct AgentChatProseScreenExtractor: Sendable {
             if isInterruptHintLine(rows[index]), !isModeFooterLine(rows[index]) { return index }
         }
         return nil
+    }
+
+    private static func hasComposerPrompt(above bar: Int, in rows: [String]) -> Bool {
+        let lowerBound = max(0, bar - 24)
+        var index = bar - 1
+        while index >= lowerBound {
+            let trimmed = rows[index].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("❯") { return true }
+            if let first = trimmed.first, ["⏺", "●", "⎿"].contains(first) { return false }
+            index -= 1
+        }
+        return false
     }
 
     /// Whether a row is terminal chrome rather than anything the agent wrote: the composer's box
@@ -205,6 +218,17 @@ public struct AgentChatProseScreenExtractor: Sendable {
         let lower = row.lowercased()
         return lower.contains("shift+tab") || lower.contains("for agents")
             || lower.contains("auto mode") || lower.contains("⏵⏵")
+            || lower.contains("↓ to manage")
+            || (lower.contains("background task") && lower.contains("·"))
+            || (lower.contains("background agent") && lower.contains("·"))
+    }
+
+    /// Whether a row is a background-agent roster entry (`◯ general-purpose … 25m 7s · ↓ 351k tokens`).
+    /// Roster rows carry a timer and token throughput like a working line, so they must never anchor a preview.
+    static func isBackgroundRosterLine(_ row: String) -> Bool {
+        let trimmed = row.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return false }
+        return first == "◯" || first == "○"
     }
 
     /// Whether a row is Claude's gerund spinner line before the elapsed timer
@@ -228,7 +252,7 @@ public struct AgentChatProseScreenExtractor: Sendable {
     /// settled (no anchor) rather than a still-streaming line.
     static func isTimerStatusLine(_ row: String) -> Bool {
         let trimmed = row.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, !isBackgroundRosterLine(trimmed) else { return false }
         let lower = trimmed.lowercased()
         let hasSpinner = trimmed.contains(where: { Self.spinnerGlyphs.contains($0) })
         let hasThroughput = lower.contains("token") || trimmed.contains("↓") || trimmed.contains("↑")
