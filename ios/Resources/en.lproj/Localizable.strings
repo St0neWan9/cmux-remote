@@ -356,3 +356,15 @@
 "model.confirm_title" = "Switch to this model?";
 "model.confirm_note" = "This conversation is long. Switching to %@ makes Claude Code read all of it again under the new model, so the next reply is slower and uses more tokens.";
 "capability.terminalView" = "Terminal view";
+"quota.title" = "Quota";
+"quota.note" = "Passively collected on your Mac from local statusLine hooks and Codex session files. Never calls provider APIs or reads credentials.";
+"quota.unavailable" = "No quota data from connected Macs yet.";
+"quota.remaining_percent" = "%d%% left";
+"quota.window.five_hour" = "5-hour window";
+"quota.window.weekly" = "Weekly window";
+"quota.window.credits" = "Credits";
+"quota.waiting" = "Hook installed. Remaining quota appears after the next turn.";
+"quota.setup_hint" = "Enable the passive statusLine hook in Term Remote Settings on your Mac.";
+"quota.codex_empty" = "No Codex session files with quota data found yet.";
+"quota.resets_at" = "Resets %@";
+"quota.resets_at_countdown" = "Resets %1$@ (in %2$@)";

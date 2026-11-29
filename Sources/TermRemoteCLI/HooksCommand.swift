@@ -23,36 +23,54 @@ struct HooksCommand {
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
         let statePath = state.directory.path
         let home = options.value("home").map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
+        let quotaInstaller = QuotaStatusLineInstaller()
         for agent in requested {
-            guard let file = Self.configuration(for: agent, home: home) else { continue }
-            let exists = FileManager.default.fileExists(atPath: file.path)
-            if !exists {
-                if agent == "antigravity", action == "status",
-                   FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) {
-                    print("\(agent): not installed (\(file.path))")
-                    continue
-                }
-                if agent == "antigravity", action == "install",
-                   FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) {
-                    let changes = try modifyAntigravity(file: file, install: true, dryRun: dryRun,
-                                                        executable: executable, state: statePath, exists: false)
+            if let file = Self.configuration(for: agent, home: home) {
+                let exists = FileManager.default.fileExists(atPath: file.path)
+                if !exists {
+                    if agent == "antigravity", action == "status",
+                       FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) {
+                        print("\(agent): not installed (\(file.path))")
+                    } else if agent == "antigravity", action == "install",
+                              FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) {
+                        let changes = try modifyAntigravity(file: file, install: true, dryRun: dryRun,
+                                                            executable: executable, state: statePath, exists: false)
+                        print("\(agent): \(dryRun ? "would change" : "changed") \(changes) hook command\(changes == 1 ? "" : "s") in \(file.path)")
+                    } else if action != "status" {
+                        print("\(agent): no hook configuration at \(file.path); nothing changed.")
+                    }
+                } else if action == "status" {
+                    let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                    print("\(agent): \(text.contains(Self.marker) ? "installed" : "not installed") (\(file.path))")
+                } else {
+                    let changes = agent == "antigravity"
+                        ? try modifyAntigravity(file: file, install: action == "install", dryRun: dryRun,
+                                                executable: executable, state: statePath, exists: true)
+                        : try modify(file: file, agent: agent, install: action == "install", dryRun: dryRun,
+                                     executable: executable, state: statePath)
                     print("\(agent): \(dryRun ? "would change" : "changed") \(changes) hook command\(changes == 1 ? "" : "s") in \(file.path)")
-                    continue
                 }
-                if action != "status" { print("\(agent): no hook configuration at \(file.path); nothing changed.") }
-                continue
             }
-            if action == "status" {
-                let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-                print("\(agent): \(text.contains(Self.marker) ? "installed" : "not installed") (\(file.path))")
-                continue
+            if QuotaStatusLineInstaller.supportedAgents.contains(agent),
+               let settings = quotaInstaller.settingsFile(for: agent, home: home) {
+                switch action {
+                case "status":
+                    let installed = quotaInstaller.isInstalled(agent: agent, home: home)
+                    print("\(agent) quota statusLine: \(installed ? "installed" : "not installed") (\(settings.path))")
+                case "install":
+                    let outcome = try quotaInstaller.install(agent: agent, home: home, executable: executable, statePath: statePath, dryRun: dryRun)
+                    if outcome != .skipped {
+                        print("\(agent) quota statusLine: \(dryRun && outcome == .installed ? "would install" : outcome.rawValue) (\(settings.path))")
+                    }
+                case "remove":
+                    let outcome = try quotaInstaller.remove(agent: agent, home: home, dryRun: dryRun)
+                    if outcome != .skipped {
+                        print("\(agent) quota statusLine: \(dryRun && outcome == .removed ? "would remove" : outcome.rawValue) (\(settings.path))")
+                    }
+                default:
+                    break
+                }
             }
-            let changes = agent == "antigravity"
-                ? try modifyAntigravity(file: file, install: action == "install", dryRun: dryRun,
-                                        executable: executable, state: statePath, exists: true)
-                : try modify(file: file, agent: agent, install: action == "install", dryRun: dryRun,
-                             executable: executable, state: statePath)
-            print("\(agent): \(dryRun ? "would change" : "changed") \(changes) hook command\(changes == 1 ? "" : "s") in \(file.path)")
         }
         if action == "install", !dryRun, requested.contains("codex") {
             print("Codex may ask you to trust the changed hook file when it next starts; approve it there.")

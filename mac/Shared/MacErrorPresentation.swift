@@ -11,6 +11,7 @@ struct MacErrorPresentation {
         case "resident_missing", "resident_failed": return String(localized: "mac.error.resident", bundle: .interface)
         case "sharing_start_failed", "sharing_stopped", "invalid_endpoint": return String(localized: "mac.error.sharing", bundle: .interface)
         case "sharing_unsupported": return String(localized: "mac.error.sharingUpgrade", bundle: .interface)
+        case "quota_unavailable": return String(localized: "mac.error.quotaUnavailable", bundle: .interface)
         case "not_found": return forWorkspace ? String(localized: "mac.error.missingWorkspace", bundle: .interface) : String(localized: "mac.error.sharingUpgrade", bundle: .interface)
         case "pairing_selection": return String(localized: "mac.error.pairingSelection", bundle: .interface)
         case "log_unreadable": return String(localized: "mac.logs.unreadable", bundle: .interface)

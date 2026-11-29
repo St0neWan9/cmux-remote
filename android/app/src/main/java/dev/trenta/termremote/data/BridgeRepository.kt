@@ -307,6 +307,13 @@ class BridgeRepository(val connection: AuthorizedConnection, private val client:
         }
     }
 
+    /** Host-wide passively collected quota snapshot; older Bridges without `/v2/quota` return null. */
+    suspend fun quota(): AgentQuotaSnapshot? = try {
+        parseQuotaSnapshot(client.call("GET", "/v2/quota"))
+    } catch (error: ProtocolException) {
+        if (error.status == 404 || error.code == "not_found") null else throw error
+    }
+
     suspend fun sessions(): List<SessionDescriptor> {
         val value = client.call("GET", "/v2/sessions")
         return value.asArray()?.mapNotNull { row -> row.asObject()?.let(::decodeSession) } ?: emptyList()

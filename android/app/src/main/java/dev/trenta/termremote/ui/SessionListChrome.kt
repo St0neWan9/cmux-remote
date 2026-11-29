@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -122,6 +123,7 @@ fun SessionTitleMenu(
     canStart: Boolean,
     onSort: (Boolean) -> Unit,
     onFeed: () -> Unit,
+    onQuota: () -> Unit = {},
     onRefresh: () -> Unit,
     onStart: () -> Unit,
     onAddMac: () -> Unit,
@@ -179,6 +181,12 @@ fun SessionTitleMenu(
                     )
                 }
             }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.quota_title)) },
+                leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null, tint = MobileDesign.Muted) },
+                onClick = { onQuota(); open = false },
+                modifier = Modifier.testTag("sessions.quota"),
+            )
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.common_refresh)) },
                 leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = MobileDesign.Muted) },

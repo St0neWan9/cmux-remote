@@ -9,15 +9,18 @@ public struct BridgeRouter: Sendable {
     private let mirrors: RemoteMirrorService?
     private let launcher: SessionLauncher?
     private let providers: ProviderDirectory?
+    private let quota: AgentQuotaService?
     /// Messages a history subscription's tick reads to see whether the conversation changed.
     static let subscriptionTail = 30
     /// An explicitly selected legacy router, retained for migration and fixtures.
     /// A fixture's launcher acts with owner authority, since the legacy token is the owner's own.
-    public init(service: SessionService, token: String, launcher: SessionLauncher? = nil) { self.service = service; legacyToken = token; authority = nil; mirrors = nil; self.launcher = launcher; providers = nil }
+    public init(service: SessionService, token: String, launcher: SessionLauncher? = nil, quota: AgentQuotaService? = nil) {
+        self.service = service; legacyToken = token; authority = nil; mirrors = nil; self.launcher = launcher; providers = nil; self.quota = quota
+    }
     public init(service: SessionService, authority: ConnectionAuthority, legacyToken: String? = nil, mirrors: RemoteMirrorService? = nil,
-                launcher: SessionLauncher? = nil, providers: ProviderDirectory? = nil) {
+                launcher: SessionLauncher? = nil, providers: ProviderDirectory? = nil, quota: AgentQuotaService? = nil) {
         self.service = service; self.authority = authority; self.legacyToken = legacyToken; self.mirrors = mirrors
-        self.launcher = launcher; self.providers = providers
+        self.launcher = launcher; self.providers = providers; self.quota = quota
     }
     public func respond(method: String, uri: String, authorization: String?, body: Data) async -> (Int, Data) {
         let response = await respondResource(method: method, uri: uri, authorization: authorization, body: body)
@@ -151,6 +154,10 @@ public struct BridgeRouter: Sendable {
                     let approved = try await authority.require(client.id, capability: .workspaceRead)
                     data = try encode(JSONValue.object(["protocol": .string("term-remote/2"), "host_id": .string(authority.host.id), "capabilities": .array(approved.scope.capabilities.map { .string($0.rawValue) })]))
                 } else { data = try encode(await service.status()) }
+            } else if method == "GET", path == ["v1", "quota"] {
+                try await require(client, .workspaceRead)
+                let snapshot = await quota?.snapshot() ?? AgentQuotaSnapshot(agents: [])
+                data = try encode(snapshot)
             } else if method == "GET", path.count == 3, path[0...1] == ["v1", "operations"] {
                 guard let id = UUID(uuidString: path[2]) else { throw BridgeError("invalid_input", "An operation identity is required.") }
                 data = try encode(await service.operationStatus(id: id, access: access))
@@ -284,6 +291,11 @@ public struct BridgeRouter: Sendable {
                            client: EnrolledClient) async throws -> HTTPResourceResponse {
         guard let authority, let providers else {
             throw BridgeError("provider_api_unavailable", "The terminal provider API is not enabled.", status: 404)
+        }
+        if method == "GET", path == ["v3", "quota"] {
+            _ = try await authority.require(client.id, capability: .workspaceRead)
+            let snapshot = await quota?.snapshot() ?? AgentQuotaSnapshot(agents: [])
+            return HTTPResourceResponse.json(try encode(snapshot))
         }
         if method == "GET", path == ["v3", "providers"] {
             let current = try await authority.require(client.id, capability: .workspaceRead)

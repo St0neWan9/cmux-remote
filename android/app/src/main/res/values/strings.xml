@@ -453,4 +453,16 @@
     <string name="sessions_all_hosts">All</string>
     <string name="sessions_collapse_sidebar">Collapse sidebar</string>
     <string name="sessions_expand_sidebar">Show sidebar</string>
+    <string name="quota_title">Quota</string>
+    <string name="quota_note">Passively collected on your Mac from local statusLine hooks and Codex session files. Never calls provider APIs or reads credentials.</string>
+    <string name="quota_unavailable">No quota data from connected Macs yet.</string>
+    <string name="quota_remaining_percent">%1$d%% left</string>
+    <string name="quota_window_five_hour">5-hour window</string>
+    <string name="quota_window_weekly">Weekly window</string>
+    <string name="quota_window_credits">Credits</string>
+    <string name="quota_waiting">Hook installed. Remaining quota appears after the next turn.</string>
+    <string name="quota_setup_hint">Enable the passive statusLine hook in Term Remote Settings on your Mac.</string>
+    <string name="quota_codex_empty">No Codex session files with quota data found yet.</string>
+    <string name="quota_resets_at">Resets %1$s</string>
+    <string name="quota_resets_at_countdown">Resets %1$s (in %2$s)</string>
 </resources>

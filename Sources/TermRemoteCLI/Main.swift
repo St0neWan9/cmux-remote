@@ -31,6 +31,8 @@ struct Main {
             try MacSetupRepository(directory: state.directory).save(environment: setup)
             print("Term Remote is connected to local cmux. Open Remote Settings to continue.")
         case "agent-hook": try AgentHookCommand().run(options: options, state: state)
+        case "quota-hook": try QuotaHookCommand().run(options: options, state: state)
+        case "quota": try await QuotaCommand().run(options: options, state: state)
         case "hooks": try HooksCommand().run(options: options, state: state)
         case "view": try await ViewCommand().run(options: options, state: state)
         case "discover", "connect": try await ConnectionCommand().run(command: command, options: options, state: state)
@@ -171,11 +173,14 @@ struct Main {
                     antigravityRoot: antigravityRoot,
                     attachments: TuiAttachmentStore(directory: state.directory)))
             }
+            let executablePath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
+            let quota = AgentQuotaService(stateDirectory: state.directory, home: home, codexRoot: roots[1], executablePath: executablePath)
+            await service.attachQuota(quota)
             let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
                                            sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)
             let providers = ProviderDirectory(registry: registry)
             let router = BridgeRouter(service: service, authority: authority, legacyToken: options.contains("legacy") ? try state.token() : nil,
-                                      mirrors: mirrors, launcher: launcher, providers: providers)
+                                      mirrors: mirrors, launcher: launcher, providers: providers, quota: quota)
             let relayRepository = RelayConfigurationRepository(directory: state.directory)
             if let origin = options.value("relay") {
                 if origin == "off" { try relayRepository.remove() }
@@ -201,7 +206,7 @@ struct Main {
                 remembersChoice: command == "resident")
             let ready = AsyncThrowingStream<Void, any Error>.makeStream()
             let owner = Task {
-                do { try await OwnerControlServer().run(path: state.directory.appendingPathComponent("owner.sock").path, authority: authority, service: service, mac: mac, sharing: sharing, allowedDirectories: allowedDirectories, providers: providers, onListening: { ready.continuation.yield(()); ready.continuation.finish() }) }
+                do { try await OwnerControlServer().run(path: state.directory.appendingPathComponent("owner.sock").path, authority: authority, service: service, mac: mac, sharing: sharing, allowedDirectories: allowedDirectories, providers: providers, quota: quota, onListening: { ready.continuation.yield(()); ready.continuation.finish() }) }
                 catch { ready.continuation.finish(throwing: error); throw error }
             }
             defer { owner.cancel() }
@@ -230,7 +235,7 @@ struct Main {
                 print("Local cmux backends are reachable.")
             }
         default:
-            print("term-remote setup|resident|init|serve|pairing|enrollment|clients|providers|view|hooks|agent-hook|discover|connect|mirror|doctor [--tui-socket PATH] [--relay HTTPS_ORIGIN|off] [--relay-key-file PATH] [--rex-endpoint URL] [--rex-label LABEL] [--no-rex] [--secondary-instance] [--pair] [--legacy] [--no-discovery] [--state PATH] [--socket PATH] [--cli PATH] [--direct-socket] [--listen HOST] [--host HOST] [--port PORT] [--format json] [--demo]")
+            print("term-remote setup|resident|init|serve|pairing|enrollment|clients|providers|view|hooks|agent-hook|quota|quota-hook|discover|connect|mirror|doctor [--tui-socket PATH] [--relay HTTPS_ORIGIN|off] [--relay-key-file PATH] [--rex-endpoint URL] [--rex-label LABEL] [--no-rex] [--secondary-instance] [--pair] [--legacy] [--no-discovery] [--state PATH] [--socket PATH] [--cli PATH] [--direct-socket] [--listen HOST] [--host HOST] [--port PORT] [--format json] [--demo]")
         }
     }
 }

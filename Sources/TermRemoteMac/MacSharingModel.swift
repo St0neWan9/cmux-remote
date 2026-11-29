@@ -16,6 +16,9 @@ import TermRemoteBridge
     public var selectedWorkspaces: Set<String> = []
     /// Shared project folders offered to every workspace's new-session list on the phone.
     public private(set) var allowedDirectories: [String] = []
+    /// Host-wide passively collected quota snapshot for Claude Code, Antigravity, and Codex.
+    public private(set) var quota: AgentQuotaSnapshot?
+    private var lastQuotaRefresh: Date?
     public var port = 7740
     public var relayOrigin = ""
     public var relayKeyFile = ""
@@ -55,6 +58,9 @@ import TermRemoteBridge
             // A resident Bridge that predates shared folders answers `sharing_unsupported`; that leaves the
             // list empty instead of failing the whole refresh.
             if let shared = try? await owner.request("directories.allowed", params: [:])["directories"].array { allowedDirectories = shared.compactMap(\.string) }
+            if lastQuotaRefresh.map({ Date().timeIntervalSince($0) >= 15 }) ?? true {
+                await loadQuota()
+            }
             selectedWorkspaces.formIntersection(Set(workspaces.compactMap { $0["id"].string?.lowercased() }))
             if let expiresAt, expiresAt <= Int(Date().timeIntervalSince1970) { qrLink = nil; self.expiresAt = nil }
             errorCode = actionError ?? status["error_code"].string
@@ -106,6 +112,35 @@ import TermRemoteBridge
     /// Replaces the shared folder list; the display form the Bridge returns (`~` for home) is sent back as-is.
     public func saveAllowedDirectories(_ folders: [String]) async {
         await action { _ = try await owner.request("directories.set_allowed", params: ["directories": .array(folders.map(JSONValue.string))]) }
+    }
+    public func refreshQuota() async {
+        await loadQuota()
+    }
+    public func installQuotaHook(agent: String) async {
+        await action {
+            let result = try await owner.request("bridge.quota_install", params: ["agent": .string(agent)])
+            quota = decodeQuota(result)
+            lastQuotaRefresh = Date()
+        }
+    }
+    public func removeQuotaHook(agent: String) async {
+        await action {
+            let result = try await owner.request("bridge.quota_remove", params: ["agent": .string(agent)])
+            quota = decodeQuota(result)
+            lastQuotaRefresh = Date()
+        }
+    }
+    private func loadQuota() async {
+        guard let result = try? await owner.request("bridge.quota", params: [:]),
+              let decoded = decodeQuota(result) else { return }
+        quota = decoded
+        lastQuotaRefresh = Date()
+    }
+    private func decodeQuota(_ value: JSONValue) -> AgentQuotaSnapshot? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(AgentQuotaSnapshot.self, from: data)
     }
     private func action(_ operation: () async throws -> Void) async {
         guard !busy else { return }; busy = true

@@ -8,6 +8,7 @@ struct SessionTitleMenu: View {
     let feeds: [(id: String, name: String, count: Int)]
     let canStart: Bool
     let showFeed: (String) -> Void
+    let showQuota: () -> Void
     let refresh: () -> Void
     let start: () -> Void
     let addMac: () -> Void
@@ -26,6 +27,7 @@ struct SessionTitleMenu: View {
                     ForEach(feeds, id: \.id) { feed in Button(feed.count > 0 ? "\(feed.name) (\(feed.count))" : feed.name) { showFeed(feed.id) } }
                 } label: { Label(feedTitle(feeds.reduce(0) { $0 + $1.count }), systemImage: "bell") }
             }
+            Button(action: showQuota) { Label(String(localized: "quota.title"), systemImage: "gauge.with.dots.needle.67percent") }.accessibilityIdentifier("sessions.quota")
             Button(action: refresh) { Label(String(localized: "sessions.refresh"), systemImage: "arrow.clockwise") }.accessibilityIdentifier("sessions.refresh")
             Section(String(localized: "sessions.manage")) {
                 if canStart { Button(action: start) { Label(String(localized: "start.title"), systemImage: "plus") }.accessibilityIdentifier("sessions.start") }

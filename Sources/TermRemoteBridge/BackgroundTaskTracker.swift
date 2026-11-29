@@ -58,6 +58,11 @@ struct BackgroundTaskTracker {
         /// Agent calls without the flag: Claude Code now starts every subagent asynchronously, and only the
         /// launch result ("Async agent launched …") says so. They count once that result arrives.
         var asyncCandidates: [String: Launch] = [:]
+        /// Pending Antigravity `invoke_subagent` calls waiting for their paired `GENERIC` creation result.
+        var pendingAntigravitySubagents: [(expectedStep: Int?, role: String)] = []
+        /// Antigravity subagent conversation IDs launched in this session, and their declared roles.
+        var antigravitySubagents: Set<String> = []
+        var antigravitySubagentRoles: [String: String] = [:]
     }
     /// Every detached call no completion, stop or notice has ended, with the deadline it declares.
     func launches(in lines: [String]) -> [Launch] {
@@ -140,25 +145,51 @@ struct BackgroundTaskTracker {
         return ["user", "assistant", "queue-operation", "attachment", "GENERIC", "SYSTEM_MESSAGE", "PLANNER_RESPONSE"].contains(type)
     }
 
-    /// Antigravity background tasks: `GENERIC` (status=RUNNING) launches a task with `task id: <session>/<task-N>`,
-    /// `SYSTEM_MESSAGE` notifies completion (`sender=<session>/<task-N>` or `Task id "..." finished`), and
-    /// `PLANNER_RESPONSE` with `manage_task` (`Action: kill`) terminates it.
+    /// Antigravity background tasks & subagents:
+    /// - `GENERIC` (status=RUNNING) launches a background task with `task id: <session>/<task-N>`
+    /// - `PLANNER_RESPONSE` (`invoke_subagent`) + `GENERIC` (`Created the following subagent: {"conversationId": ...}`)
+    ///   launches an Antigravity subagent
+    /// - `SYSTEM_MESSAGE` notifies completion (`Task id "..." finished` or `sender=<task-or-subagent-id>`)
+    /// - `PLANNER_RESPONSE` (`manage_task` kill / `manage_subagents` kill|kill_all / `send_message` wake) updates state.
     private static func consumeAntigravity(_ value: [String: Any], recordType: String, into state: inout State) {
         switch recordType {
         case "GENERIC":
-            guard (value["status"] as? String)?.uppercased() == "RUNNING",
-                  let content = value["content"] as? String,
-                  let fullID = Self.matches(#"Tool is running as a background task with task id:\s*([A-Za-z0-9_./-]+)"#, in: content).first,
-                  let shortID = Self.antigravityShortTaskID(fullID) else { return }
-            let summary = Self.matches(#"Task Description:\s*([^\n]+)"#, in: content).first
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .flatMap { $0.isEmpty ? nil : $0 } ?? shortID
-            let tool = summary.lowercased().hasPrefix("timer") || summary.lowercased().hasPrefix("cron") ? "Timer" : "Bash"
-            let launch = Launch(task: BackgroundAgentTask(id: shortID, tool: tool, summary: Self.shorten(summary)), deadline: nil)
-            state.failed[shortID] = nil
-            state.launched[shortID] = launch
-            state.toolUseByTaskID[fullID] = shortID
-            state.taskIDByToolUse[shortID] = fullID
+            guard let content = value["content"] as? String else { return }
+            if (value["status"] as? String)?.uppercased() == "RUNNING",
+               let fullID = Self.matches(#"Tool is running as a background task with task id:\s*([A-Za-z0-9_./-]+)"#, in: content).first,
+               let shortID = Self.antigravityShortTaskID(fullID) {
+                let summary = Self.matches(#"Task Description:\s*([^\n]+)"#, in: content).first
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? shortID
+                let tool = summary.lowercased().hasPrefix("timer") || summary.lowercased().hasPrefix("cron") ? "Timer" : "Bash"
+                let launch = Launch(task: BackgroundAgentTask(id: shortID, tool: tool, summary: Self.shorten(summary)), deadline: nil)
+                state.failed[shortID] = nil
+                state.launched[shortID] = launch
+                state.toolUseByTaskID[fullID] = shortID
+                state.taskIDByToolUse[shortID] = fullID
+                return
+            }
+            if content.contains("Created the following subagent"),
+               let rawSubagentID = Self.matches(#""conversationId"\s*:\s*"([0-9a-fA-F-]+)""#, in: content).first {
+                let subagentID = rawSubagentID.lowercased()
+                guard UUID(uuidString: subagentID) != nil, BackgroundTaskLocator.isValid(subagentID) else { return }
+                let stepIndex = (value["step_index"] as? NSNumber)?.intValue
+                let role: String
+                if let stepIndex, let exact = state.pendingAntigravitySubagents.firstIndex(where: { $0.expectedStep == stepIndex }) {
+                    role = state.pendingAntigravitySubagents.remove(at: exact).role
+                } else if !state.pendingAntigravitySubagents.isEmpty {
+                    role = state.pendingAntigravitySubagents.removeFirst().role
+                } else {
+                    role = "Subagent"
+                }
+                state.antigravitySubagents.insert(subagentID)
+                state.antigravitySubagentRoles[subagentID] = role
+                state.failed[subagentID] = nil
+                state.launched[subagentID] = Launch(
+                    task: BackgroundAgentTask(id: subagentID, tool: "Agent", summary: Self.shorten(role)),
+                    deadline: nil
+                )
+            }
 
         case "SYSTEM_MESSAGE":
             guard let content = value["content"] as? String else { return }
@@ -166,9 +197,18 @@ struct BackgroundTaskTracker {
             if finishedIDs.isEmpty, content.contains("finished with result:") {
                 finishedIDs = Self.matches(#"sender=([A-Za-z0-9_./-]+)"#, in: content)
             }
+            // A subagent sending a message back to the parent marks that subagent finished/waiting.
+            for sender in Self.matches(#"sender=([0-9a-fA-F-]{36})\b"#, in: content) {
+                let normalized = sender.lowercased()
+                if state.antigravitySubagents.contains(normalized) || state.launched[normalized] != nil {
+                    finishedIDs.append(normalized)
+                }
+            }
             for rawID in finishedIDs {
+                let normalized = rawID.lowercased()
                 let key = state.launched[rawID] != nil ? rawID
-                    : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID))
+                    : (state.launched[normalized] != nil ? normalized
+                        : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID)))
                 guard let key else { continue }
                 state.launched[key] = nil
                 state.failed[key] = nil
@@ -178,17 +218,61 @@ struct BackgroundTaskTracker {
 
         case "PLANNER_RESPONSE":
             guard let calls = value["tool_calls"] as? [[String: Any]] else { return }
-            for call in calls where call["name"] as? String == "manage_task" {
+            let stepIndex = (value["step_index"] as? NSNumber)?.intValue
+            for (callIndex, call) in calls.enumerated() {
+                let name = call["name"] as? String ?? ""
                 let args = call["args"] as? [String: Any] ?? [:]
-                guard (args["Action"] as? String)?.lowercased() == "kill",
-                      let rawID = args["TaskId"] as? String else { continue }
-                let key = state.launched[rawID] != nil ? rawID
-                    : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID))
-                if let key {
-                    state.launched[key] = nil
-                    state.failed[key] = nil
-                    state.taskIDByToolUse[key] = nil
-                    state.toolUseByTaskID[rawID] = nil
+                switch name {
+                case "invoke_subagent":
+                    let rawRole = (args["Role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawType = (args["TypeName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let role = !rawRole.isEmpty ? rawRole : (!rawType.isEmpty ? rawType : "Subagent")
+                    let expectedStep = stepIndex.map { $0 + 1 + callIndex }
+                    if state.pendingAntigravitySubagents.count >= 64 {
+                        state.pendingAntigravitySubagents.removeFirst()
+                    }
+                    state.pendingAntigravitySubagents.append((expectedStep: expectedStep, role: role))
+
+                case "send_message":
+                    if let recipient = (args["Recipient"] as? String)?.lowercased(),
+                       state.antigravitySubagents.contains(recipient) {
+                        let role = state.antigravitySubagentRoles[recipient] ?? "Subagent"
+                        state.failed[recipient] = nil
+                        state.launched[recipient] = Launch(
+                            task: BackgroundAgentTask(id: recipient, tool: "Agent", summary: Self.shorten(role)),
+                            deadline: nil
+                        )
+                    }
+
+                case "manage_subagents":
+                    let action = (args["Action"] as? String)?.lowercased() ?? ""
+                    if action == "kill_all" {
+                        for id in state.antigravitySubagents {
+                            state.launched[id] = nil
+                            state.failed[id] = nil
+                        }
+                    } else if action == "kill", let ids = args["ConversationIds"] as? [String] {
+                        for rawID in ids {
+                            let id = rawID.lowercased()
+                            state.launched[id] = nil
+                            state.failed[id] = nil
+                        }
+                    }
+
+                case "manage_task":
+                    guard (args["Action"] as? String)?.lowercased() == "kill",
+                          let rawID = args["TaskId"] as? String else { continue }
+                    let key = state.launched[rawID] != nil ? rawID
+                        : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID))
+                    if let key {
+                        state.launched[key] = nil
+                        state.failed[key] = nil
+                        state.taskIDByToolUse[key] = nil
+                        state.toolUseByTaskID[rawID] = nil
+                    }
+
+                default:
+                    continue
                 }
             }
 
@@ -231,8 +315,12 @@ struct BackgroundTaskTracker {
         // A Workflow's launch result says "Workflow launched in background. Task ID: …"; the row names no tool, so
         // the signal has to be read from the sentence itself.
         if line.contains("launched in background") || line.contains("Task ID:") { return true }
-        // Antigravity background tasks launch on GENERIC (status=RUNNING), finish via SYSTEM_MESSAGE, or stop via manage_task.
-        if line.contains("Tool is running as a background task") || line.contains("Task id \\\"") || line.contains("finished with result:") || line.contains("\"manage_task\"") { return true }
+        // Antigravity background tasks & subagents launch on GENERIC / invoke_subagent, finish via SYSTEM_MESSAGE,
+        // or update via manage_task / manage_subagents / send_message.
+        if line.contains("Tool is running as a background task") || line.contains("Task id \\\"") || line.contains("finished with result:")
+            || line.contains("\"manage_task\"") || line.contains("\"invoke_subagent\"")
+            || line.contains("Created the following subagent") || line.contains("\"manage_subagents\"")
+            || line.contains("\"send_message\"") || line.contains("sender=") { return true }
         return alwaysDetached.contains { line.contains("\"" + $0 + "\"") }
     }
     /// Every `tool_use` block on one transcript record.

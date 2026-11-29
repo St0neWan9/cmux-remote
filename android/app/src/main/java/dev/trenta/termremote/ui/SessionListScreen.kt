@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.trenta.termremote.ui.components.FloatingCircleButton
 import dev.trenta.termremote.R
+import dev.trenta.termremote.data.AgentQuotaSnapshot
 import dev.trenta.termremote.data.FeedItem
 import dev.trenta.termremote.model.SessionItem
 import dev.trenta.termremote.model.SessionRecency
@@ -121,6 +122,8 @@ data class SessionListModel(
     val hostPending: Map<String, Int> = emptyMap(),
     /** Stored pending counts, used only for Macs that are not answering. */
     val hostCachedPending: Map<String, Int> = emptyMap(),
+    /** Passively collected remaining quota snapshots per Mac. */
+    val hostQuotas: Map<String, AgentQuotaSnapshot> = emptyMap(),
 )
 
 /** The interactions the list offers; each one is owned by the shell. */
@@ -148,6 +151,8 @@ data class SessionListActions(
     val onMoveHost: (String, String) -> Unit = { _, _ -> },
     /** Entering the list re-reads once, quietly; the Macs' dots then say who answered. */
     val onAppear: () -> Unit = {},
+    /** Refreshes remaining quota snapshots across Macs. */
+    val onRefreshQuotas: () -> Unit = {},
 )
 
 @Composable
@@ -529,6 +534,7 @@ private fun SessionListContent(
     // Only a pull shows the refresh spinner; background refreshes stay quiet.
     var pullRefreshing by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
+    var quotaOpen by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(model.loading) {
         if (!model.loading) pullRefreshing = false
     }
@@ -635,6 +641,7 @@ private fun SessionListContent(
                     canStart = model.canStart,
                     onSort = actions.onSort,
                     onFeed = actions.onOpenFeed,
+                    onQuota = { quotaOpen = true },
                     onRefresh = actions.onReconnect,
                     onStart = { actions.onStart?.invoke() },
                     onAddMac = actions.onAddMac,
@@ -649,7 +656,17 @@ private fun SessionListContent(
                 }
             }
         }
+        val visibleQuotas = model.hosts
+            .filter { model.hostFilter == null || it.first == model.hostFilter }
+            .mapNotNull { (id, name) -> model.hostQuotas[id]?.let { Triple(id, name, it) } }
         if (aboutOpen) AboutSheet(onDismiss = { aboutOpen = false })
+        if (quotaOpen) {
+            QuotaSheet(
+                snapshots = visibleQuotas,
+                onRefresh = actions.onRefreshQuotas,
+                onDismiss = { quotaOpen = false },
+            )
+        }
         PullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = {
@@ -712,6 +729,15 @@ private fun SessionListContent(
                             onOpen = actions.onOpenFeed,
                             queues = pendingQueues,
                             onOpenHost = actions.onOpenFeedHost,
+                        )
+                    }
+                }
+                if (visibleQuotas.any { (_, _, snap) -> snap.agents.any { it.windows.isNotEmpty() } }) {
+                    item {
+                        QuotaSummaryStrip(
+                            snapshots = visibleQuotas,
+                            multipleHosts = multipleHosts && model.hostFilter == null,
+                            onOpenDetail = { quotaOpen = true },
                         )
                     }
                 }

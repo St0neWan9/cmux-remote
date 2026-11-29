@@ -12,6 +12,7 @@ struct OwnerControlRouter: Sendable {
     /// Provider-neutral spaces join the owner's sharing selection; devices still
     /// need an explicit grant for each derived UUID.
     var providers: ProviderDirectory? = nil
+    var quota: AgentQuotaService? = nil
     func respond(_ request: JSONValue) async -> JSONValue {
         let id = request["id"]
         do {
@@ -42,6 +43,17 @@ struct OwnerControlRouter: Sendable {
                 // the companion can label them, and the mirror table, which is
                 // cmux-only, never offers them as a mirror target.
                 value = .object(["workspaces": .array(try await availableWorkspaces())])
+            case "bridge.quota":
+                let snapshot = await quota?.snapshot() ?? AgentQuotaSnapshot(agents: [])
+                value = try isoJSON(snapshot)
+            case "bridge.quota_install":
+                guard let quota else { throw BridgeError("quota_unavailable", "Upgrade the Bridge to manage quota hooks.") }
+                let agents = params["agent"].string.map { [$0] }
+                value = try isoJSON(try await quota.installStatusLine(agents: agents))
+            case "bridge.quota_remove":
+                guard let quota else { throw BridgeError("quota_unavailable", "Upgrade the Bridge to manage quota hooks.") }
+                let agents = params["agent"].string.map { [$0] }
+                value = try isoJSON(try await quota.removeStatusLine(agents: agents))
             case "providers.list":
                 guard let providers else { throw BridgeError("providers_unsupported", "Upgrade the Bridge to list terminal providers.") }
                 value = try json(await providers.descriptors())
@@ -113,6 +125,10 @@ struct OwnerControlRouter: Sendable {
         }
     }
     private func json<T: Encodable>(_ value: T) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value)) }
+    private func isoJSON<T: Encodable>(_ value: T) throws -> JSONValue {
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys]
+        return try JSONDecoder().decode(JSONValue.self, from: encoder.encode(value))
+    }
     /// cmux workspaces plus every provider's spaces, which the owner may share
     /// with the same explicit UUID grant.
     private func availableWorkspaces() async throws -> [JSONValue] {

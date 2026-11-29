@@ -453,4 +453,16 @@
     <string name="sessions_all_hosts">全部</string>
     <string name="sessions_collapse_sidebar">收起侧栏</string>
     <string name="sessions_expand_sidebar">展开侧栏</string>
+    <string name="quota_title">配额</string>
+    <string name="quota_note">在 Mac 本地通过 statusLine 钩子和 Codex 会话文件被动采集，不调用模型商 API，也不读取凭据。</string>
+    <string name="quota_unavailable">暂未从已连接的 Mac 获取到配额数据。</string>
+    <string name="quota_remaining_percent">剩 %1$d%%</string>
+    <string name="quota_window_five_hour">5 小时窗口</string>
+    <string name="quota_window_weekly">每周窗口</string>
+    <string name="quota_window_credits">余额</string>
+    <string name="quota_waiting">已开启采集，下一次对话后即可显示剩余配额。</string>
+    <string name="quota_setup_hint">请在 Mac 端 Term Remote 设置的“配额”中开启被动采集钩子。</string>
+    <string name="quota_codex_empty">暂未在 Mac 上检测到包含配额数据的 Codex 会话文件。</string>
+    <string name="quota_resets_at">重置于 %1$s</string>
+    <string name="quota_resets_at_countdown">重置于 %1$s（%2$s后）</string>
 </resources>

@@ -13,15 +13,26 @@ public struct AntigravityProcessRegistry: Sendable {
         public let cwd: String
         public let title: String?
         public let status: String
+        public let notFullyIdle: Bool
         public let transcript: String
         public let transcriptExists: Bool
 
+        public init(pid: Int, sessionID: String, cwd: String, title: String?, status: String,
+                    notFullyIdle: Bool = false, transcript: String, transcriptExists: Bool) {
+            self.pid = pid; self.sessionID = sessionID; self.cwd = cwd; self.title = title
+            self.status = status; self.notFullyIdle = notFullyIdle
+            self.transcript = transcript; self.transcriptExists = transcriptExists
+        }
+
         /// The phone's conversation state for Antigravity's summary status.
+        ///
+        /// Antigravity marks `not_fully_idle = true` while subagents or background tasks it launched
+        /// are still running even after the parent turn returns to `CASCADE_RUN_STATUS_IDLE`.
         public var conversationState: String {
             switch status {
             case "CASCADE_RUN_STATUS_RUNNING": return "working"
             case "CASCADE_RUN_STATUS_WAITING_FOR_USER": return "needs_input"
-            default: return "idle"
+            default: return notFullyIdle ? "working" : "idle"
             }
         }
     }
@@ -29,7 +40,13 @@ public struct AntigravityProcessRegistry: Sendable {
     public struct Metadata: Sendable, Equatable {
         public let title: String?
         public let status: String
+        public let notFullyIdle: Bool
         public let workspacePaths: [String]
+
+        public init(title: String?, status: String, notFullyIdle: Bool = false, workspacePaths: [String]) {
+            self.title = title; self.status = status
+            self.notFullyIdle = notFullyIdle; self.workspacePaths = workspacePaths
+        }
     }
 
     private let root: URL
@@ -77,6 +94,7 @@ public struct AntigravityProcessRegistry: Sendable {
             cwd: resolvedCwd,
             title: meta?.title,
             status: meta?.status ?? "CASCADE_RUN_STATUS_IDLE",
+            notFullyIdle: meta?.notFullyIdle ?? false,
             transcript: resolved.path,
             transcriptExists: resolved.exists
         )
@@ -156,8 +174,17 @@ public struct AntigravityProcessRegistry: Sendable {
         sqlite3_busy_timeout(db, 100)
 
         var statement: OpaquePointer?
-        let sql = "SELECT title, status, workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
+        let sqlWithIdleFlag = "SELECT title, status, workspace_uris, not_fully_idle FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
+        let sqlFallback = "SELECT title, status, workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
+        let hasNotFullyIdle: Bool
+        if sqlite3_prepare_v2(db, sqlWithIdleFlag, -1, &statement, nil) == SQLITE_OK, statement != nil {
+            hasNotFullyIdle = true
+        } else if sqlite3_prepare_v2(db, sqlFallback, -1, &statement, nil) == SQLITE_OK, statement != nil {
+            hasNotFullyIdle = false
+        } else {
+            return nil
+        }
+        guard let statement else { return nil }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         sqlite3_bind_text(statement, 1, sessionID, -1, transient)
@@ -167,8 +194,9 @@ public struct AntigravityProcessRegistry: Sendable {
         let title = rawTitle.flatMap { $0.isEmpty ? nil : String($0.prefix(512)) }
         let status = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? "CASCADE_RUN_STATUS_IDLE"
         let rawURIs = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? ""
+        let notFullyIdle = hasNotFullyIdle ? (sqlite3_column_int(statement, 3) != 0) : false
         let paths = Self.parseWorkspaceURIs(rawURIs)
-        return Metadata(title: title, status: status, workspacePaths: paths)
+        return Metadata(title: title, status: status, notFullyIdle: notFullyIdle, workspacePaths: paths)
     }
 
     private func readJSONMetadata(sessionID: String) -> Metadata? {

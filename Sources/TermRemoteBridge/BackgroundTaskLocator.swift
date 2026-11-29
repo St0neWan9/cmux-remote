@@ -40,12 +40,40 @@ public struct BackgroundTaskLocator: Sendable {
         guard Self.isValid(taskID) else { return nil }
         let session = URL(fileURLWithPath: transcript).deletingPathExtension()
         if let agent = agentTranscript(session: session, taskID: taskID) { return Location(kind: .agent, path: agent) }
+        if let agyAgent = antigravitySubagentTranscript(transcript: transcript, taskID: taskID) { return Location(kind: .agent, path: agyAgent) }
         // A Workflow names a transcript directory, and its own `.output` file stays empty: the run is in the journal.
         if let journal = workflowJournal(transcript: transcript, toolUseID: taskID) {
             return Location(kind: .output, path: journal, format: .workflowJournal)
         }
         if let output = outputFile(transcript: transcript, taskID: taskID) { return Location(kind: .output, path: output) }
         if let agyLog = antigravityTaskLog(transcript: transcript, taskID: taskID) { return Location(kind: .output, path: agyLog) }
+        return nil
+    }
+
+    /// Antigravity stores each subagent conversation at `<brain>/<subagent-uuid>/.system_generated/logs/transcript_full.jsonl`
+    /// beside the parent's `<brain>/<parent-uuid>/.system_generated/logs/transcript_full.jsonl`.
+    private func antigravitySubagentTranscript(transcript: String, taskID: String) -> String? {
+        guard UUID(uuidString: taskID) != nil else { return nil }
+        let logsDir = URL(fileURLWithPath: transcript).deletingLastPathComponent()
+        let sysDir = logsDir.deletingLastPathComponent()
+        let parentDir = sysDir.deletingLastPathComponent()
+        let brainDir = parentDir.deletingLastPathComponent()
+        guard logsDir.lastPathComponent == "logs",
+              sysDir.lastPathComponent == ".system_generated",
+              brainDir.lastPathComponent == "brain" else { return nil }
+        let subLogs = brainDir
+            .appendingPathComponent(taskID.lowercased(), isDirectory: true)
+            .appendingPathComponent(".system_generated", isDirectory: true)
+            .appendingPathComponent("logs", isDirectory: true)
+        let root = brainDir.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        for filename in ["transcript_full.jsonl", "transcript.jsonl"] {
+            let candidate = subLogs.appendingPathComponent(filename)
+            guard let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL.path
+            guard resolved.hasPrefix(root) else { continue }
+            return resolved
+        }
         return nil
     }
 

@@ -595,4 +595,138 @@ import CmuxAgentChat
         ]
         #expect(AntigravityProseScreenExtractor().extract(lines: screen) == "Reading the screenshot.")
     }
+
+    @Test func tracksAntigravitySubagentsAndNotFullyIdleWorkingState() async throws {
+        let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
+        let parentID = UUID().uuidString.lowercased()
+        let sub1 = UUID().uuidString.lowercased()
+        let sub2 = UUID().uuidString.lowercased()
+        let project = root.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+
+        let agyRoot = root.appendingPathComponent(".gemini/antigravity-cli")
+        let presence = agyRoot.appendingPathComponent("presence")
+        let parentLogs = agyRoot.appendingPathComponent("brain/\(parentID)/.system_generated/logs")
+        let sub1Logs = agyRoot.appendingPathComponent("brain/\(sub1)/.system_generated/logs")
+        try FileManager.default.createDirectory(at: presence, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: parentLogs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sub1Logs, withIntermediateDirectories: true)
+
+        let lockFile = presence.appendingPathComponent("\(parentID).lock")
+        try Data().write(to: lockFile)
+        let sub1Transcript = sub1Logs.appendingPathComponent("transcript_full.jsonl")
+        try Data((#"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Working on Wave 1A."}"# + "\n").utf8).write(to: sub1Transcript)
+
+        // SQLite summary with status=IDLE + not_fully_idle=1 (waiting on active subagents) must report working.
+        let dbPath = agyRoot.appendingPathComponent("conversation_summaries.db").path
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let createSQL = "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, status TEXT, workspace_uris TEXT, not_fully_idle NUMERIC DEFAULT 0);"
+        #expect(sqlite3_exec(db, createSQL, nil, nil, nil) == SQLITE_OK)
+        let uriJSON = #"["file://\#(project.path)"]"#
+        let insertSQL = "INSERT INTO conversation_summaries VALUES ('\(parentID)', 'Trenta DSH', 'CASCADE_RUN_STATUS_IDLE', '\(uriJSON)', 1);"
+        #expect(sqlite3_exec(db, insertSQL, nil, nil, nil) == SQLITE_OK)
+
+        let parentTranscript = parentLogs.appendingPathComponent("transcript_full.jsonl")
+        let launchRows: [[String: Any]] = [
+            [
+                "step_index": 10,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    ["name": "update_steps", "args": ["steps": []]],
+                    ["name": "invoke_subagent", "args": ["Role": "Wave 1A Ops Engineer", "TypeName": "self", "Prompt": "Do 1A"]],
+                    ["name": "invoke_subagent", "args": ["Role": "Wave 1B Automation Engineer", "TypeName": "self", "Prompt": "Do 1B"]],
+                ]
+            ],
+            [
+                "step_index": 11,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "OK"
+            ],
+            [
+                "step_index": 12,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Created the following subagent:\n{\n  \"conversationId\": \"\(sub1)\",\n  \"logAbsoluteUri\": \"file://\(sub1Transcript.path)\"\n}"
+            ],
+            [
+                "step_index": 13,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Created the following subagent:\n{\n  \"conversationId\": \"\(sub2)\"\n}"
+            ]
+        ]
+        var payload = Data()
+        for row in launchRows {
+            payload.append(try JSONSerialization.data(withJSONObject: row))
+            payload.append(10)
+        }
+        try payload.write(to: parentTranscript)
+
+        let registry = AntigravityProcessRegistry(root: agyRoot) { _ in [lockFile.path] }
+        let binding = try #require(registry.binding(pid: 9999, cwd: project.path, roots: [agyRoot]))
+        #expect(binding.notFullyIdle == true)
+        #expect(binding.conversationState == "working")
+
+        let reader = TranscriptReader()
+        let first = try await reader.history(path: parentTranscript.path, agent: "antigravity", beforeSeq: nil, limit: 100, reportsBackgroundTasks: true)
+        let running = try #require(first.backgroundTasks)
+        #expect(running.count == 2)
+        #expect(running.contains { $0.id == sub1 && $0.tool == "Agent" && $0.summary == "Wave 1A Ops Engineer" })
+        #expect(running.contains { $0.id == sub2 && $0.tool == "Agent" && $0.summary == "Wave 1B Automation Engineer" })
+
+        // BackgroundTaskLocator resolves Antigravity subagent transcript as `.agent`.
+        let located = try #require(BackgroundTaskLocator().locate(transcript: parentTranscript.path, taskID: sub1))
+        #expect(located.kind == .agent)
+        #expect(located.path == sub1Transcript.resolvingSymlinksInPath().standardizedFileURL.path)
+
+        // Subagent 1 sends a completion message -> only subagent 2 remains running.
+        let finishRow: [String: Any] = [
+            "step_index": 14,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-29T15:30:00Z sender=\(sub1) priority=MESSAGE_PRIORITY_HIGH content=Completed Wave 1A.\n</SYSTEM_MESSAGE>"
+        ]
+        var more = try JSONSerialization.data(withJSONObject: finishRow)
+        more.append(10)
+        let handle = try FileHandle(forWritingTo: parentTranscript)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: more)
+        try handle.close()
+
+        let second = try await reader.history(path: parentTranscript.path, agent: "antigravity", beforeSeq: nil, limit: 100, reportsBackgroundTasks: true)
+        #expect(second.backgroundTasks?.map(\.id) == [sub2])
+
+        // Killing all remaining subagents clears the background tasks list.
+        let killRow: [String: Any] = [
+            "step_index": 15,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [["name": "manage_subagents", "args": ["Action": "kill_all"]]]
+        ]
+        var killData = try JSONSerialization.data(withJSONObject: killRow)
+        killData.append(10)
+        let handle2 = try FileHandle(forWritingTo: parentTranscript)
+        try handle2.seekToEnd()
+        try handle2.write(contentsOf: killData)
+        try handle2.close()
+
+        let third = try await reader.history(path: parentTranscript.path, agent: "antigravity", beforeSeq: nil, limit: 100, reportsBackgroundTasks: true)
+        #expect(third.backgroundTasks?.isEmpty ?? true)
+
+        // Once Antigravity clears not_fully_idle=0, the session returns to idle.
+        #expect(sqlite3_exec(db, "UPDATE conversation_summaries SET not_fully_idle = 0 WHERE conversation_id = '\(parentID)';", nil, nil, nil) == SQLITE_OK)
+        let idleBinding = try #require(registry.binding(pid: 9999, cwd: project.path, roots: [agyRoot]))
+        #expect(idleBinding.notFullyIdle == false)
+        #expect(idleBinding.conversationState == "idle")
+    }
 }

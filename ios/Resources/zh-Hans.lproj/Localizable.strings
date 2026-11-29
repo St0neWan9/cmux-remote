@@ -356,3 +356,15 @@
 "model.confirm_title" = "切换到这个模型？";
 "model.confirm_note" = "这个对话很长，换成 %@ 后，Claude Code 要用新模型把整个对话重新读一遍，下一条回复会更慢、消耗更多 token。";
 "capability.terminalView" = "终端查看";
+"quota.title" = "配额";
+"quota.note" = "在 Mac 本地通过 statusLine 钩子和 Codex 会话文件被动采集，不调用模型商 API，也不读取凭据。";
+"quota.unavailable" = "暂未从已连接的 Mac 获取到配额数据。";
+"quota.remaining_percent" = "剩 %d%%";
+"quota.window.five_hour" = "5 小时窗口";
+"quota.window.weekly" = "每周窗口";
+"quota.window.credits" = "余额";
+"quota.waiting" = "已开启采集，下一次对话后即可显示剩余配额。";
+"quota.setup_hint" = "请在 Mac 端 Term Remote 设置的“配额”中开启被动采集钩子。";
+"quota.codex_empty" = "暂未在 Mac 上检测到包含配额数据的 Codex 会话文件。";
+"quota.resets_at" = "重置于 %@";
+"quota.resets_at_countdown" = "重置于 %1$@（%2$@后）";

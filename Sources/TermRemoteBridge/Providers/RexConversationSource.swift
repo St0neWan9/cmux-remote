@@ -212,24 +212,26 @@ public actor RexConversationSource {
         try await previewWithScreen(id).snapshot
     }
 
-    /// Reads the live preview alongside Antigravity's raw screen rows so the Bridge can observe
-    /// queued prompts without a second terminal round trip.
-    public func previewWithScreen(_ id: String) async throws -> (snapshot: PreviewSnapshot, antigravityRows: [String]?) {
+    /// Reads the live preview alongside raw screen rows so the Bridge can observe Antigravity
+    /// queued prompts and Claude's passive quota banners without a second terminal round trip.
+    public func previewWithScreen(_ id: String) async throws -> (snapshot: PreviewSnapshot, antigravityRows: [String]?, claudeRows: [String]?) {
         let entry = try await entry(id)
         guard entry.descriptor.state != "ended", let terminal = entry.descriptor.surfaceID else {
-            return (PreviewSnapshot(text: nil, available: false), nil)
+            return (PreviewSnapshot(text: nil, available: false), nil, nil)
         }
         let snapshot = try await provider.snapshot(terminalID: terminal)
         let rows = snapshot.text.components(separatedBy: .newlines)
         if entry.descriptor.kind == "terminal" {
-            return (PreviewSnapshot(text: snapshot.text, available: true), nil)
+            return (PreviewSnapshot(text: snapshot.text, available: true), nil, nil)
         }
         let isAntigravity = entry.descriptor.agent == "antigravity"
+        let isClaude = entry.descriptor.agent == "claude"
         let text = isAntigravity
             ? AntigravityProseScreenExtractor().extract(lines: rows)
             : AgentChatProseScreenExtractor().extract(lines: rows, agentKind: ChatAgentKind(source: entry.descriptor.agent))
         return (PreviewSnapshot(text: text, available: true, compacting: TuiCompactionScreen.isCompacting(rows: rows)),
-                isAntigravity ? rows : nil)
+                isAntigravity ? rows : nil,
+                isClaude ? rows : nil)
     }
 
     /// Reads the current terminal screen lines for a live Rex conversation, or nil when ended.

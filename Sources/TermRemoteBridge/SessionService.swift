@@ -36,6 +36,7 @@ public actor SessionService {
     private let claudeConfirmation = ClaudeModelConfirmation()
     private let queuedPrompts: QueuedPromptRegistry
     private var rex: RexConversationSource?
+    private var quota: AgentQuotaService?
 
     public init(cmux: any CmuxControlling, home: URL, transcriptRoots: [URL], mutations: MutationLedger? = nil, journal: MutationJournal? = nil, aliases: SessionAliasStore? = nil,
                 taskLocator: BackgroundTaskLocator = BackgroundTaskLocator(), reader: TranscriptReader = TranscriptReader(),
@@ -50,6 +51,9 @@ public actor SessionService {
     /// Attaches the proved Rex conversation source after the provider registry is
     /// ready. Until then every list and action behaves exactly as before.
     public func attachRex(_ source: RexConversationSource) { rex = source }
+
+    /// Attaches the host-wide passive quota collector so Claude screen reads can also update banners.
+    public func attachQuota(_ service: AgentQuotaService) { quota = service }
 
 
     /// What one background task produced: the asynchronous Agent's own conversation, or a detached command's output.
@@ -69,7 +73,8 @@ public actor SessionService {
         switch location.kind {
         case .agent:
             // A subagent writes the same records as a main conversation, so the phone reads it the same way.
-            let conversation = try await reader.history(path: location.path, agent: "claude", beforeSeq: beforeSeq, limit: 100, includesSidechain: true)
+            let subagentKind = record.descriptor.agent == "antigravity" ? "antigravity" : "claude"
+            let conversation = try await reader.history(path: location.path, agent: subagentKind, beforeSeq: beforeSeq, limit: 100, includesSidechain: true)
             content = BackgroundTaskContent(taskID: taskID, tool: tool, summary: running?.summary ?? "", kind: .agent,
                                             running: running != nil, snapshot: conversation)
         case .output:
@@ -541,10 +546,13 @@ public actor SessionService {
         let record = try await authorizedRecord(id, capability: .conversationRead, discovered: discovered, access: access)
         if record.source == "rex" {
             guard let rex else { return PreviewSnapshot(text: nil, available: false) }
-            let (result, antigravityRows) = try await rex.previewWithScreen(id)
+            let (result, antigravityRows, claudeRows) = try await rex.previewWithScreen(id)
             if let antigravityRows {
                 let extraction = AntigravityQueuedScreenExtractor().extract(lines: antigravityRows)
                 await queuedPrompts.observeScreen(sessionID: id, extraction: extraction)
+            }
+            if let claudeRows {
+                await quota?.observeClaudeScreen(lines: claudeRows)
             }
             try await recheck(record, capability: .conversationRead, access: access)
             return result
@@ -555,6 +563,8 @@ public actor SessionService {
         if record.descriptor.agent == "antigravity" {
             let extraction = AntigravityQueuedScreenExtractor().extract(lines: lines)
             await queuedPrompts.observeScreen(sessionID: id, extraction: extraction)
+        } else if record.descriptor.agent == "claude" {
+            await quota?.observeClaudeScreen(lines: lines)
         }
         let text = record.descriptor.agent == "antigravity"
             ? AntigravityProseScreenExtractor().extract(lines: lines)

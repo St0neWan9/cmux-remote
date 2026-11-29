@@ -24,6 +24,8 @@ struct SessionListView: View {
     @State private var showStart = false
     /// The app's own page, opened from the list's title menu.
     @State private var showAbout = false
+    /// Host-wide quota breakdown sheet, opened from the summary strip or title menu.
+    @State private var showQuota = false
     @State private var startFrom: StartTarget?
     /// A terminal cmux just opened; the list waits for its conversation and then opens it.
     @State private var awaiting: AwaitedStart?
@@ -70,6 +72,7 @@ struct SessionListView: View {
                                    move: { hostID, beforeID in model.move(hostID: hostID, beforeHostID: beforeID) })
                     PendingReminder(feed: PendingFeed.combined(pendingHosts(shownLinks).map { PendingFeed(count: $0.count, firstTitle: model.pending[$0.id]?.firstTitle) }),
                                     hosts: pendingHosts(shownLinks).filter { $0.count > 0 }) { id in feedHostID = id; showFeed = true }
+                    QuotaSummaryStrip(snapshots: quotaSnapshots(shownLinks), multipleHosts: multiple) { showQuota = true }
                     // The status filter sits on the list it filters, under the Macs and what they wait on.
                     ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -200,6 +203,9 @@ struct SessionListView: View {
                 }
             }
             .fullScreenCover(isPresented: $model.addingDevice) { PairingView(model: model) }
+            .fullScreenCover(isPresented: $showQuota) {
+                QuotaSheet(snapshots: quotaSnapshots(shownLinks)) { await model.refreshQuotas() }
+            }
             .sheet(isPresented: $showStart, onDismiss: { startFrom = nil }) {
                 StartSessionSheet(targets: model.startTargets, preselected: startFrom, multipleMacs: links.count > 1) { hostID, surfaceID in
                     startNotice = String(localized: "start.waiting"); awaiting = AwaitedStart(hostID: hostID, surfaceID: surfaceID)
@@ -302,6 +308,12 @@ struct SessionListView: View {
     private func pendingHosts(_ links: [HostLink]) -> [(id: String, name: String, count: Int)] {
         links.filter { $0.client.allows(.feedRead) }.map { ($0.id, $0.name, model.pending[$0.id]?.count ?? 0) }
     }
+    private func quotaSnapshots(_ links: [HostLink]) -> [(hostID: String, hostName: String, snapshot: AgentQuotaSnapshot)] {
+        links.compactMap { link in
+            guard let snapshot = model.quotas[link.id] else { return nil }
+            return (link.id, link.name, snapshot)
+        }
+    }
     /// The drawer on the left, the page's options under its title and search on the right; searching takes the whole bar.
     private var header: some View {
         HStack(spacing: 12) {
@@ -320,6 +332,7 @@ struct SessionListView: View {
                 SessionTitleMenu(sortMode: $sortMode,
                                  feeds: pendingHosts(model.links), canStart: !model.startTargets.isEmpty,
                                  showFeed: { id in feedHostID = id; showFeed = true },
+                                 showQuota: { showQuota = true },
                                  refresh: { Task { await model.reconnect() } },
                                  start: { startFrom = nil; showStart = true },
                                  addMac: { model.addingDevice = true },

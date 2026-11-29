@@ -10,6 +10,7 @@ import AppKit
         ("share", "mac.share.title", "square.and.arrow.up"),
         ("pairing", "mac.pairing.title", "qrcode"),
         ("devices", "mac.devices.title", "laptopcomputer.and.iphone"),
+        ("quota", "mac.quota.title", "gauge.with.dots.needle.67percent"),
         ("connect", "mac.connect.title", "desktopcomputer"),
         ("advanced", "mac.advanced.title", "gearshape.2"),
         ("about", "mac.about.title", "info.circle"),

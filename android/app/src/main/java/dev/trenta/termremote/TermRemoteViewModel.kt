@@ -10,6 +10,7 @@ import dev.trenta.termremote.bridge.AndroidCapabilitiesLegacy
 import dev.trenta.termremote.bridge.Enrollment
 import dev.trenta.termremote.bridge.LiveUpdates
 import dev.trenta.termremote.bridge.PendingEnrollment
+import dev.trenta.termremote.data.AgentQuotaSnapshot
 import dev.trenta.termremote.data.BackgroundTaskCache
 import dev.trenta.termremote.data.BridgeRepository
 import dev.trenta.termremote.data.ChatMessage
@@ -84,6 +85,8 @@ sealed interface ShellState {
         val hostPending: Map<String, Int> = emptyMap(),
         /** Pending count from each Mac's stored snapshot, used while it is unreachable. */
         val hostCachedPending: Map<String, Int> = emptyMap(),
+        /** Passively collected remaining quota snapshots per Mac. */
+        val hostQuotas: Map<String, AgentQuotaSnapshot> = emptyMap(),
     ) : ShellState
     data class Failed(val code: String, val message: String) : ShellState
 }
@@ -1844,6 +1847,11 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                         } else {
                             emptyMap()
                         }
+                        val quotaSnapshot = if (canWorkspace) {
+                            runCatching { host.repository.quota() }.getOrNull()
+                        } else {
+                            null
+                        }
                         val feedRead = if (canFeed) runCatching { host.repository.feed() } else Result.success(emptyList())
                         val feedItems = feedRead.getOrDefault(emptyList())
                         val stored = if (read.isFailure) cache.load(host.id) else null
@@ -1876,6 +1884,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                                 (error as? ProtocolException)?.userMessage() ?: error.message
                             },
                             canStart = scope.has(dev.trenta.termremote.protocol.ClientCapability.ConversationStart),
+                            quota = quotaSnapshot,
                         )
                     }
                 }.map { it.await() }
@@ -1931,6 +1940,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                 launch { refreshRelayHint(read.host.repository) }
             }
             val previousWorkspaces = shell.hostWorkspaces
+            val previousQuotas = shell.hostQuotas
             _shell.value = ShellState.Connected(
                 hostName = hosts.first().name,
                 sessions = sessions,
@@ -1955,7 +1965,36 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                 },
                 hostPending = results.associate { it.host.id to it.feed.count { item -> item.status == "pending" } },
                 hostCachedPending = results.associate { it.host.id to it.cachedPending },
+                hostQuotas = results.mapNotNull { read ->
+                    val snapshot = read.quota ?: previousQuotas[read.host.id]
+                    snapshot?.let { read.host.id to it }
+                }.toMap(),
             )
+        }
+    }
+
+    /** Refreshes passively collected quota snapshots across all Macs that grant workspace reads. */
+    fun refreshQuotas() {
+        val currentHosts = hosts.toList()
+        if (currentHosts.isEmpty()) return
+        viewModelScope.launch {
+            val fetched = withContext(Dispatchers.IO) {
+                currentHosts.map { host ->
+                    async {
+                        val canWorkspace = host.connection.scope.has(dev.trenta.termremote.protocol.ClientCapability.WorkspaceRead)
+                        val snapshot = if (canWorkspace) runCatching { host.repository.quota() }.getOrNull() else null
+                        host.id to snapshot
+                    }
+                }.mapNotNull { deferred ->
+                    val (id, snap) = deferred.await()
+                    snap?.let { id to it }
+                }.toMap()
+            }
+            if (fetched.isEmpty()) return@launch
+            _shell.update { current ->
+                val connected = current as? ShellState.Connected ?: return@update current
+                connected.copy(hostQuotas = connected.hostQuotas + fetched)
+            }
         }
     }
 
@@ -1970,6 +2009,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         val feedError: String? = null,
         val errorMessage: String? = null,
         val canStart: Boolean = false,
+        val quota: AgentQuotaSnapshot? = null,
     )
 
     fun open(hosted: HostedSession) {

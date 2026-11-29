@@ -14,6 +14,7 @@ struct RemoteSettingsView: View {
                 case "general": GeneralSettingsView(launch: app.launch)
                 case "pairing": PairingSettingsView(model: app.sharing)
                 case "devices": DevicesSettingsView(model: app.sharing)
+                case "quota": QuotaSettingsView(model: app.sharing)
                 case "connect": CompanionView(model: app.remote)
                 case "advanced": MacAdvancedView(app: app, openLogs: openLogs)
                 case "about": AboutSettingsView()

@@ -465,6 +465,7 @@ fun TermRemoteApp(viewModel: TermRemoteViewModel) {
                     hostConnecting = state.hostConnecting,
                     hostPending = state.hostPending,
                     hostCachedPending = state.hostCachedPending,
+                    hostQuotas = state.hostQuotas,
                 )
                 val listActions = SessionListActions(
                     onSelect = { item ->
@@ -488,6 +489,7 @@ fun TermRemoteApp(viewModel: TermRemoteViewModel) {
                     onOpenSidebar = { viewModel.setSidebar(true) },
                     onMoveHost = viewModel::moveHost,
                     onAppear = viewModel::refresh,
+                    onRefreshQuotas = viewModel::refreshQuotas,
                 )
                 taskDetail?.let { detail ->
                     TaskDetailSheet(
@@ -762,6 +764,7 @@ fun TermRemoteApp(viewModel: TermRemoteViewModel) {
                     },
                     onDiagnostics = viewModel::openDiagnostics,
                     onBack = viewModel::closeConnection,
+                    quota = (shell as? ShellState.Connected)?.hostQuotas?.get(saved.host.id),
                 )
             }
             LaunchedEffect(Unit) { viewModel.refreshConnection() }

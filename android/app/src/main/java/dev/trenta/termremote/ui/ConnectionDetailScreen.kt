@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.trenta.termremote.R
+import dev.trenta.termremote.data.AgentQuotaSnapshot
 import dev.trenta.termremote.ui.components.FloatingSurface
 import dev.trenta.termremote.ui.components.WorkingIndicator
 import dev.trenta.termremote.ui.theme.MobileDesign
@@ -122,6 +123,7 @@ fun ConnectionDetailScreen(
     onRemove: () -> Unit,
     onDiagnostics: () -> Unit,
     onBack: () -> Unit,
+    quota: AgentQuotaSnapshot? = null,
     modifier: Modifier = Modifier,
 ) {
 
@@ -159,6 +161,10 @@ fun ConnectionDetailScreen(
                     info.identity?.let { DetailRow(stringResource(R.string.connection_host_identity), it, monospaced = true) }
                     info.certificate?.let { DetailRow(stringResource(R.string.connection_certificate_fingerprint), it, monospaced = true) }
                 }
+            }
+
+            quota?.let { snapshot ->
+                QuotaDetailCard(hostName = null, snapshot = snapshot)
             }
 
             PermissionsCard(capabilities = info.capabilities)

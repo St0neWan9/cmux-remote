@@ -46,6 +46,8 @@ public final class RemoteClient: Sendable {
     public func post<B: Encodable & Sendable, T: Decodable & Sendable>(_ path: String, body: B, as type: T.Type) async throws -> T { try await runtime.request(path, method: "POST", query: [:], body: JSONEncoder().encode(body), as: type) }
     /// Fetches a bounded JPEG preview by a transcript-derived reference, never by host pathname.
     public func image(sessionID: String, reference: ConversationImageReference) async throws -> Data { try await runtime.image(sessionID: sessionID, reference: reference) }
+    /// Fetches host-wide passive quota snapshots for Claude Code, Antigravity, and Codex.
+    public func quota() async throws -> AgentQuotaSnapshot { try await get("/v1/quota", as: AgentQuotaSnapshot.self) }
     /// Coalesced invalidations; reconnection re-anchors reads and never repeats modifications.
     public func changes(paths: [String]) -> AsyncStream<Void> {
         let output = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

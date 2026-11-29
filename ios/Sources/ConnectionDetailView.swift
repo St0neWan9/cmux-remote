@@ -11,6 +11,7 @@ struct ConnectionDetailView: View {
     let endpoint: String?
     let disconnect: () -> Void
     @State private var status: JSONValue?
+    @State private var quota: AgentQuotaSnapshot?
     @State private var error: String?
     @State private var loading = false
     @State private var showDiagnostics = false
@@ -29,6 +30,9 @@ struct ConnectionDetailView: View {
                         if let identity { detail(String(localized: "connection.identity"), value: identity, monospaced: true) }
                         if let certificate { detail(String(localized: "pair.fingerprint"), value: certificate, monospaced: true) }
                     }.modifier(FloatingSurface())
+                    if let quota {
+                        QuotaDetailCard(hostName: nil, snapshot: quota)
+                    }
                     VStack(alignment: .leading, spacing: 12) {
                         Text(String(localized: "connection.permissions")).font(.headline)
                         ForEach(ClientCapability.allCases.filter(client.allows), id: \.rawValue) { capability in
@@ -63,7 +67,13 @@ struct ConnectionDetailView: View {
     }
     private func refresh() async {
         guard !loading else { return }; loading = true; status = nil; defer { loading = false }
-        do { status = try await client.get("/v1/status", as: JSONValue.self); error = nil }
+        do {
+            status = try await client.get("/v1/status", as: JSONValue.self)
+            error = nil
+            if client.allows(.workspaceRead) {
+                quota = try? await client.quota()
+            }
+        }
         catch { self.error = ErrorPresentation().message(error) }
     }
 }

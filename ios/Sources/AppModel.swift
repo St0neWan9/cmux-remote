@@ -17,6 +17,8 @@ final class AppModel {
     var hostedSessions: [HostedSession] = []
     /// Each Mac's items waiting for a reply, kept current while the app is in the foreground.
     var pending: [String: PendingFeed] = [:]
+    /// Each Mac's passively collected remaining quota snapshot, refreshed alongside sessions.
+    var quotas: [String: AgentQuotaSnapshot] = [:]
     var workspaces: [WorkspaceSummary] = []
     /// Workspace ID to the Mac that owns it, for labels when several Macs are connected.
     var workspaceHosts: [String: String] = [:]
@@ -313,18 +315,19 @@ final class AppModel {
         let request = UUID(); refreshGeneration = request; loading = true
         defer { if refreshGeneration == request { loading = false } }
         let fetchSessions = fetchSessions, fetchWorkspaces = fetchWorkspaces
-        let results = await withTaskGroup(of: (String, Result<([SessionDescriptor], [WorkspaceSummary]?), any Error>).self) { group in
+        let results = await withTaskGroup(of: (String, Result<([SessionDescriptor], [WorkspaceSummary]?, AgentQuotaSnapshot?), any Error>).self) { group in
             for link in targets {
                 let client = link.client
                 group.addTask {
                     do {
                         let sessions = client.allows(.conversationRead) ? try await fetchSessions(client) : []
                         let workspaces = client.allows(.workspaceRead) ? try await fetchWorkspaces(client) : nil
-                        return (link.id, .success((sessions, workspaces)))
+                        let quota = client.allows(.workspaceRead) ? (try? await client.quota()) : nil
+                        return (link.id, .success((sessions, workspaces, quota)))
                     } catch { return (link.id, .failure(error)) }
                 }
             }
-            var collected: [String: Result<([SessionDescriptor], [WorkspaceSummary]?), any Error>] = [:]
+            var collected: [String: Result<([SessionDescriptor], [WorkspaceSummary]?, AgentQuotaSnapshot?), any Error>] = [:]
             for await (id, result) in group { collected[id] = result }
             return collected
         }
@@ -332,8 +335,9 @@ final class AppModel {
         for link in targets {
             guard links.contains(where: { $0.id == link.id && $0.client === link.client }), let result = results[link.id] else { continue }
             switch result {
-            case .success(let (sessions, workspaces)):
+            case .success(let (sessions, workspaces, quota)):
                 perHost[link.id] = (ordered(sessions), workspaces ?? perHost[link.id]?.workspaces ?? []); hostErrors[link.id] = nil
+                if let quota { quotas[link.id] = quota }
                 // A read that just succeeded proves the link, including for a transport that reports no states.
                 if linkStates[link.id] != nil { linkStates[link.id] = .connected }
                 quietHosts.remove(link.id)
@@ -417,6 +421,25 @@ final class AppModel {
               links.contains(where: { $0.id == hostID && $0.client === client }) else { return }
         let next = PendingFeed(items: items)
         if pending[hostID] != next { pending[hostID] = next }
+    }
+    /// Refreshes passively collected quota snapshots across all Macs that grant workspace reads.
+    func refreshQuotas() async {
+        let targets = links.filter { $0.client.allows(.workspaceRead) }
+        guard !targets.isEmpty else { return }
+        let fetched = await withTaskGroup(of: (String, AgentQuotaSnapshot?).self) { group in
+            for link in targets {
+                let client = link.client
+                group.addTask { (link.id, try? await client.quota()) }
+            }
+            var map: [String: AgentQuotaSnapshot] = [:]
+            for await (id, snapshot) in group {
+                if let snapshot { map[id] = snapshot }
+            }
+            return map
+        }
+        for (id, snapshot) in fetched {
+            quotas[id] = snapshot
+        }
     }
     /// Reads one Mac's sessions only; workspaces and relay hints wait for a full refresh.
     private func refreshSessions(hostID: String, client: RemoteClient) async {
