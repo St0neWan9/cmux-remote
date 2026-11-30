@@ -30,6 +30,13 @@ struct QuotaDetailCard: View {
                     HStack(spacing: 6) {
                         Text(displayName(for: entry.agent))
                             .font(.subheadline.weight(.semibold))
+                        if entry.billing == "api" {
+                            Text(String(localized: "quota.billing.api").uppercased())
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        }
                         if let tier = entry.planTier, !tier.isEmpty {
                             Text(tier.uppercased())
                                 .font(.caption2.weight(.semibold))
@@ -180,6 +187,9 @@ struct QuotaDetailCard: View {
     }
 
     private func emptyMessage(for entry: AgentQuotaEntry) -> String {
+        if entry.billing == "api" {
+            return String(localized: "quota.api_note")
+        }
         if entry.agent == "claude" || entry.agent == "antigravity" {
             if entry.statuslineInstalled == true {
                 return String(localized: "quota.waiting")

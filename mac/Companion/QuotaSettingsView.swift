@@ -36,6 +36,13 @@ struct QuotaSettingsView: View {
                 MacPreferenceRow(title: displayName(for: entry.agent), topAligned: true) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
+                            if entry.billing == "api" {
+                                Text(String(localized: "mac.quota.billing.api", bundle: .interface).uppercased())
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            }
                             if let tier = entry.planTier, !tier.isEmpty {
                                 Text(tier.uppercased())
                                     .font(.caption2.weight(.semibold))
@@ -212,6 +219,9 @@ struct QuotaSettingsView: View {
     }
 
     private func emptyMessage(for entry: AgentQuotaEntry) -> String {
+        if entry.billing == "api" {
+            return String(localized: "mac.quota.apiNote", bundle: .interface)
+        }
         if supportsHook(entry.agent) {
             if entry.statuslineInstalled == true {
                 return String(localized: "mac.quota.waiting", bundle: .interface)

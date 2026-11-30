@@ -22,7 +22,11 @@ public struct QuotaStatusLineParser: Sendable {
 
     /// Parses Claude Code's `rate_limits` object (`five_hour`, `seven_day`, per-model caps, and `extra_usage`).
     private func parseClaudeStatusLine(_ root: [String: Any], now: Date) -> AgentQuotaEntry? {
-        guard let limits = root["rate_limits"] as? [String: Any], !limits.isEmpty else { return nil }
+        let limits = root["rate_limits"] as? [String: Any] ?? [:]
+        let billing = claudeBilling(root)
+        // An API-key or third-party session has no subscription windows. It still writes an entry so
+        // the panel stops reusing an older subscription snapshot as if it described this session.
+        guard !limits.isEmpty || billing == "api" else { return nil }
         var windows: [AgentQuotaWindow] = []
         let orderedKeys = ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus", "seven_day_fable", "five_hour_fable"]
         let extraKeys = limits.keys.filter { !orderedKeys.contains($0) }.sorted()
@@ -70,11 +74,16 @@ public struct QuotaStatusLineParser: Sendable {
                 resetsAt: resetsAt
             ))
         }
-        guard !windows.isEmpty else { return nil }
+        guard !windows.isEmpty || billing == "api" else { return nil }
         windows.sort(by: Self.windowOrder)
-        let rawTier = (root["plan_tier"] as? String)
-            ?? (root["rate_limit_tier"] as? String)
-            ?? (root["subscription_type"] as? String)
+        let rawTier: String?
+        if billing == "api" {
+            rawTier = nil
+        } else {
+            rawTier = (root["plan_tier"] as? String)
+                ?? (root["rate_limit_tier"] as? String)
+                ?? (root["subscription_type"] as? String)
+        }
         let planTier = rawTier.flatMap { ClaudeQuotaCacheReader.formatPlanTier($0) ?? $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         return AgentQuotaEntry(
             agent: "claude",
@@ -82,8 +91,27 @@ public struct QuotaStatusLineParser: Sendable {
             source: "statusline",
             updatedAt: now,
             windows: windows,
-            statuslineInstalled: true
+            statuslineInstalled: true,
+            billing: billing
         )
+    }
+
+    /// Claude Code reports `subscription_type: null` for API-key and third-party sessions, and
+    /// `rate_limits_available: false` when subscription windows do not apply. Either signal is
+    /// enough to mark the local session as API-billed; payloads from older CLI versions carry
+    /// neither key and stay unmarked.
+    private func claudeBilling(_ root: [String: Any]) -> String? {
+        if root.keys.contains("subscription_type") {
+            if let raw = root["subscription_type"] as? String {
+                if !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "subscription" }
+            } else if root["subscription_type"] is NSNull {
+                return "api"
+            }
+        }
+        if let available = root["rate_limits_available"] as? Bool {
+            return available ? "subscription" : "api"
+        }
+        return nil
     }
 
     /// Parses Antigravity's `quota` bucket map and `plan_tier` from its `statusLine` JSON payload.

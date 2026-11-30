@@ -43,6 +43,79 @@ import TermRemoteClient
         #expect(opus.remainingPercent == 15.0)
     }
 
+    @Test func parsesClaudeAPIStatusLineWithoutSubscriptionWindows() throws {
+        let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let json = """
+        {
+          "session_id": "abc",
+          "subscription_type": null,
+          "rate_limits_available": false,
+          "rate_limits": null
+        }
+        """
+        let entry = try #require(QuotaStatusLineParser().parseStatusLine(agent: "claude", data: Data(json.utf8), now: now))
+        #expect(entry.agent == "claude")
+        #expect(entry.source == "statusline")
+        #expect(entry.billing == "api")
+        #expect(entry.planTier == nil)
+        #expect(entry.windows.isEmpty)
+    }
+
+    @Test func parsesClaudeAPIStatusLineWithGatewaySpendLimit() throws {
+        let now = Date(timeIntervalSince1970: 1_770_000_000)
+        let json = """
+        {
+          "subscription_type": null,
+          "rate_limits_available": false,
+          "rate_limits": {
+            "spend_limit": { "used_percentage": 25, "resets_at": 1770010000 }
+          }
+        }
+        """
+        let entry = try #require(QuotaStatusLineParser().parseStatusLine(agent: "claude", data: Data(json.utf8), now: now))
+        #expect(entry.billing == "api")
+        let spend = try #require(entry.windows.first)
+        #expect(spend.id == "claude:spend_limit")
+        #expect(spend.usedPercent == 25)
+        #expect(spend.remainingPercent == 75)
+    }
+
+    @Test func apiStatusLineSupersedesStaleClaudeSubscriptionCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let config = root.appendingPathComponent(".claude.json")
+        let claudeJSON = """
+        {
+          "oauthAccount": { "organizationRateLimitTier": "default_claude_max_20x" },
+          "cachedUsageUtilization": {
+            "fetchedAtMs": 1795970933799,
+            "utilization": {
+              "limits": [
+                { "kind": "session", "group": "session", "percent": 4, "resets_at": "2026-12-01T17:40:00Z" },
+                { "kind": "weekly_all", "group": "weekly", "percent": 76, "resets_at": "2026-12-08T05:00:00Z" }
+              ]
+            }
+          }
+        }
+        """
+        try Data(claudeJSON.utf8).write(to: config)
+
+        let now = try Date("2026-11-30T12:00:00Z", strategy: .iso8601)
+        let spool = QuotaSpool(directory: state.appendingPathComponent("quota", isDirectory: true))
+        try spool.write(AgentQuotaEntry(agent: "claude", source: "statusline", updatedAt: now, windows: [], statuslineInstalled: true, billing: "api"))
+
+        let service = AgentQuotaService(stateDirectory: state, home: root, claudeConfigFile: config)
+        let snapshot = await service.snapshot(now: now)
+        let claude = try #require(snapshot.agents.first { $0.agent == "claude" })
+        #expect(claude.billing == "api")
+        #expect(claude.source == "statusline")
+        #expect(claude.planTier == nil)
+        #expect(claude.windows.isEmpty)
+    }
+
     @Test func parsesAntigravityStatusLineQuotaMap() throws {
         let now = Date(timeIntervalSince1970: 1_770_000_000)
         let json = """

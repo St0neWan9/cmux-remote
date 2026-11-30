@@ -463,6 +463,8 @@
     <string name="quota_group_overall">All Models</string>
     <string name="quota_pool_third_party">Third-Party</string>
     <string name="quota_waiting">Hook installed. Remaining quota appears after the next turn.</string>
+    <string name="quota_billing_api">API</string>
+    <string name="quota_api_note">This Claude Code session is on API billing. No subscription quota window applies.</string>
     <string name="quota_setup_hint">Enable the passive statusLine hook in Term Remote Settings on your Mac.</string>
     <string name="quota_codex_empty">No Codex session files with quota data found yet.</string>
     <string name="quota_resets_at">Resets %1$s</string>

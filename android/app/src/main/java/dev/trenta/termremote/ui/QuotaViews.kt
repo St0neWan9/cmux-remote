@@ -242,6 +242,17 @@ private fun QuotaAgentBlock(entry: AgentQuotaEntry) {
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
+            if (entry.billing == "api") {
+                Text(
+                    stringResource(R.string.quota_billing_api).uppercase(),
+                    color = MobileDesign.Ink,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .background(MobileDesign.Soft, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
             entry.planTier?.takeIf { it.isNotBlank() }?.let { tier ->
                 Text(
                     tier.uppercase(),
@@ -267,6 +278,7 @@ private fun QuotaAgentBlock(entry: AgentQuotaEntry) {
 
         if (entry.windows.isEmpty()) {
             val message = when {
+                entry.billing == "api" -> stringResource(R.string.quota_api_note)
                 entry.agent == "claude" || entry.agent == "antigravity" -> {
                     if (entry.statuslineInstalled == true) stringResource(R.string.quota_waiting)
                     else stringResource(R.string.quota_setup_hint)

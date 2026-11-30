@@ -10,6 +10,9 @@ public struct AgentQuotaEntry: Codable, Sendable, Equatable, Identifiable {
     public let updatedAt: Date?
     public let windows: [AgentQuotaWindow]
     public let statuslineInstalled: Bool?
+    /// How the local CLI session is billed: `"api"` or `"subscription"`. Absent when the CLI did
+    /// not report it, which keeps older residents and snapshots decodable.
+    public let billing: String?
 
     public init(
         agent: String,
@@ -17,7 +20,8 @@ public struct AgentQuotaEntry: Codable, Sendable, Equatable, Identifiable {
         source: String,
         updatedAt: Date? = nil,
         windows: [AgentQuotaWindow] = [],
-        statuslineInstalled: Bool? = nil
+        statuslineInstalled: Bool? = nil,
+        billing: String? = nil
     ) {
         self.agent = agent
         self.planTier = planTier
@@ -25,5 +29,6 @@ public struct AgentQuotaEntry: Codable, Sendable, Equatable, Identifiable {
         self.updatedAt = updatedAt
         self.windows = windows
         self.statuslineInstalled = statuslineInstalled
+        self.billing = billing
     }
 }

@@ -31,6 +31,7 @@ data class AgentQuotaEntry(
     val updatedAt: Instant? = null,
     val windows: List<AgentQuotaWindow> = emptyList(),
     val statuslineInstalled: Boolean? = null,
+    val billing: String? = null,
 )
 
 /** Host-wide quota snapshot returned by `GET /v2/quota`. */
@@ -70,6 +71,7 @@ internal fun parseQuotaSnapshot(element: JsonElement): AgentQuotaSnapshot? {
             updatedAt = obj.string("updatedAt")?.let(::parseIsoInstant),
             windows = windows,
             statuslineInstalled = obj.bool("statuslineInstalled"),
+            billing = obj.string("billing"),
         )
     }
     return AgentQuotaSnapshot(

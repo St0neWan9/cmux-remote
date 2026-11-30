@@ -463,6 +463,8 @@
     <string name="quota_group_overall">全部模型</string>
     <string name="quota_pool_third_party">第三方模型</string>
     <string name="quota_waiting">已开启采集，下一次对话后即可显示剩余配额。</string>
+    <string name="quota_billing_api">API</string>
+    <string name="quota_api_note">该 Claude Code 会话使用 API 计费，不适用订阅配额窗口。</string>
     <string name="quota_setup_hint">请在 Mac 端 Term Remote 设置的“配额”中开启被动采集钩子。</string>
     <string name="quota_codex_empty">暂未在 Mac 上检测到包含配额数据的 Codex 会话文件。</string>
     <string name="quota_resets_at">重置于 %1$s</string>

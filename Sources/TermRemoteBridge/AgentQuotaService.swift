@@ -74,11 +74,15 @@ public actor AgentQuotaService {
         let spooled = spool.read(agent: "claude")
         let screen = claudeScreenEntry
         let cached = currentClaudeCache(now: now, forceRefresh: forceRefresh)
-        let planTier = spooled?.planTier ?? cached?.planTier
+        let spoolLeads = spooled != nil && (spooled?.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast)
+        // If the newest statusLine tick is an API session, its empty window list is the answer for
+        // this session, so the account-level subscription snapshot must not be merged back in.
+        let apiLeads = spoolLeads && spooled?.billing == "api"
+        let planTier = apiLeads ? nil : (spooled?.planTier ?? cached?.planTier)
 
         // Merge baseline cached utilization (plan tier + 5h/7d + Fable/scoped limits) with live statusLine & screen ticks.
         var merged: [String: (window: AgentQuotaWindow, updatedAt: Date)] = [:]
-        if let cached {
+        if let cached, !apiLeads {
             let stamp = cached.updatedAt ?? .distantPast
             for w in cached.windows {
                 merged[canonicalClaudeKey(w)] = (w, stamp)
@@ -92,7 +96,7 @@ public actor AgentQuotaService {
                 merged[key] = (w, stamp)
             }
         }
-        if let screen {
+        if let screen, !apiLeads {
             let stamp = screen.updatedAt ?? .distantPast
             for w in screen.windows {
                 let key = canonicalClaudeKey(w)
@@ -143,7 +147,8 @@ public actor AgentQuotaService {
             source: source,
             updatedAt: newestUpdate,
             windows: windows,
-            statuslineInstalled: installed
+            statuslineInstalled: installed,
+            billing: spoolLeads ? spooled?.billing : nil
         )
     }
 
