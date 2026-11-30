@@ -363,6 +363,8 @@
 "quota.window.five_hour" = "5 小时窗口";
 "quota.window.weekly" = "每周窗口";
 "quota.window.credits" = "余额";
+"quota.group.overall" = "全部模型";
+"quota.pool.third_party" = "第三方模型";
 "quota.waiting" = "已开启采集，下一次对话后即可显示剩余配额。";
 "quota.setup_hint" = "请在 Mac 端 Term Remote 设置的“配额”中开启被动采集钩子。";
 "quota.codex_empty" = "暂未在 Mac 上检测到包含配额数据的 Codex 会话文件。";

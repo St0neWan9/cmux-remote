@@ -44,7 +44,8 @@ struct OwnerControlRouter: Sendable {
                 // cmux-only, never offers them as a mirror target.
                 value = .object(["workspaces": .array(try await availableWorkspaces())])
             case "bridge.quota":
-                let snapshot = await quota?.snapshot() ?? AgentQuotaSnapshot(agents: [])
+                let force = params["force"].bool == true
+                let snapshot = await quota?.snapshot(forceRefresh: force) ?? AgentQuotaSnapshot(agents: [])
                 value = try isoJSON(snapshot)
             case "bridge.quota_install":
                 guard let quota else { throw BridgeError("quota_unavailable", "Upgrade the Bridge to manage quota hooks.") }

@@ -76,12 +76,21 @@ struct QuotaSummaryStrip: View {
     }
 
     private func shortTag(_ window: AgentQuotaWindow) -> String {
+        let duration: String
         switch window.scope {
-        case "five_hour": return "5h"
-        case "weekly": return "7d"
+        case "five_hour": duration = "5h"
+        case "weekly": duration = "7d"
         case "credits": return String(localized: "quota.window.credits")
         default: return window.model ?? window.label
         }
+        if let model = window.model, !model.isEmpty {
+            let lower = model.lowercased()
+            let pool = (lower == "3p" || lower == "third-party")
+                ? String(localized: "quota.pool.third_party")
+                : model
+            return "\(pool) \(duration)"
+        }
+        return duration
     }
 
     private func dotColor(for remainingPercent: Double?) -> Color {

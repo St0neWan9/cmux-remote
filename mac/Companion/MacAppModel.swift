@@ -10,6 +10,7 @@ import TermRemoteCore
     var sharing: MacSharingModel
     let launch: MacLaunchPreferences
     let logs: MacLogModel
+    var updater: MacSparkleUpdater!
     var section = "share"
     /// Stored for the next launch; every string lookup reads it through `Bundle.interface`.
     var language: MacInterfaceLanguage { didSet { preferences.set(language.rawValue, forKey: MacInterfaceLanguage.preferenceKey) } }
@@ -36,6 +37,14 @@ import TermRemoteCore
         launch = MacLaunchPreferences(defaults: preferences)
         launcher = MacResidentLauncher(executable: executable, directory: directory, owner: owner)
         logs = MacLogModel(directory: directory, tail: BridgeLogTail(), interval: .seconds(2))
+        updater = MacSparkleUpdater(prepareForRelaunch: { [weak self] in
+            await self?.prepareForUpdate()
+        })
+    }
+    func prepareForUpdate() async {
+        supervision?.cancel(); supervision = nil
+        sharing.stopObservation(); remote.stop()
+        await launcher.stopForUpdate()
     }
     var setupCommand: String { "'" + executable.path.replacingOccurrences(of: "'", with: "'\\''") + "' setup --state '" + statePath.replacingOccurrences(of: "'", with: "'\\''") + "'" }
     func start() async {

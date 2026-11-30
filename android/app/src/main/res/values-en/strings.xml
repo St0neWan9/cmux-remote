@@ -460,6 +460,8 @@
     <string name="quota_window_five_hour">5-hour window</string>
     <string name="quota_window_weekly">Weekly window</string>
     <string name="quota_window_credits">Credits</string>
+    <string name="quota_group_overall">All Models</string>
+    <string name="quota_pool_third_party">Third-Party</string>
     <string name="quota_waiting">Hook installed. Remaining quota appears after the next turn.</string>
     <string name="quota_setup_hint">Enable the passive statusLine hook in Term Remote Settings on your Mac.</string>
     <string name="quota_codex_empty">No Codex session files with quota data found yet.</string>

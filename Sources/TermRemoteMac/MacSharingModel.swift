@@ -114,7 +114,7 @@ import TermRemoteBridge
         await action { _ = try await owner.request("directories.set_allowed", params: ["directories": .array(folders.map(JSONValue.string))]) }
     }
     public func refreshQuota() async {
-        await loadQuota()
+        await loadQuota(force: true)
     }
     public func installQuotaHook(agent: String) async {
         await action {
@@ -130,8 +130,9 @@ import TermRemoteBridge
             lastQuotaRefresh = Date()
         }
     }
-    private func loadQuota() async {
-        guard let result = try? await owner.request("bridge.quota", params: [:]),
+    private func loadQuota(force: Bool = false) async {
+        let params: [String: JSONValue] = force ? ["force": .bool(true)] : [:]
+        guard let result = try? await owner.request("bridge.quota", params: params),
               let decoded = decodeQuota(result) else { return }
         quota = decoded
         lastQuotaRefresh = Date()

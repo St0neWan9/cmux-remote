@@ -98,14 +98,25 @@ fun QuotaSummaryStrip(
     onOpenDetail: () -> Unit,
 ) {
     val creditsTag = stringResource(R.string.quota_window_credits)
+    val thirdPartyTag = stringResource(R.string.quota_pool_third_party)
     val chips = snapshots.flatMap { (hostID, hostName, snapshot) ->
         snapshot.agents.filter { it.windows.isNotEmpty() }.mapNotNull { entry ->
             val parts = entry.windows.take(2).mapNotNull { window ->
-                val tag = when (window.scope) {
+                val duration = when (window.scope) {
                     "five_hour" -> "5h"
                     "weekly" -> "7d"
                     "credits" -> creditsTag
                     else -> window.model ?: window.label
+                }
+                val tag = if (window.scope != "credits" && !window.model.isNullOrBlank()) {
+                    val pool = if (window.model.equals("3p", ignoreCase = true) || window.model.equals("third-party", ignoreCase = true)) {
+                        thirdPartyTag
+                    } else {
+                        window.model
+                    }
+                    "$pool $duration"
+                } else {
+                    duration
                 }
                 when {
                     window.remainingPercent != null -> "$tag ${window.remainingPercent.roundToInt()}%"
@@ -264,21 +275,77 @@ private fun QuotaAgentBlock(entry: AgentQuotaEntry) {
             }
             Text(message, color = MobileDesign.Muted, style = MaterialTheme.typography.bodySmall)
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                entry.windows.forEach { window ->
-                    QuotaWindowRow(window)
+            val overallTitle = stringResource(R.string.quota_group_overall)
+            val thirdPartyTitle = stringResource(R.string.quota_pool_third_party)
+            val groups = groupQuotaWindows(entry.windows, overallTitle, thirdPartyTitle)
+            val showHeaders = groups.count { it.first != "credits" } > 1
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                groups.forEach { (_, pair) ->
+                    val (heading, windows) = pair
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (showHeaders && heading != null) {
+                            Text(
+                                heading,
+                                color = MobileDesign.Muted,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        windows.forEach { window ->
+                            QuotaWindowRow(window, insideGroup = showHeaders && heading != null, thirdPartyTitle = thirdPartyTitle)
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun groupQuotaWindows(
+    windows: List<AgentQuotaWindow>,
+    overallTitle: String,
+    thirdPartyTitle: String,
+): List<Pair<String, Pair<String?, List<AgentQuotaWindow>>>> {
+    val order = mutableListOf<String>()
+    val titles = mutableMapOf<String, String?>()
+    val buckets = mutableMapOf<String, MutableList<AgentQuotaWindow>>()
+    for (window in windows) {
+        val key: String
+        val title: String?
+        if (window.scope == "credits") {
+            key = "credits"
+            title = null
+        } else if (!window.model.isNullOrBlank()) {
+            key = "model:${window.model.lowercase()}"
+            title = if (window.model.equals("3p", ignoreCase = true) || window.model.equals("third-party", ignoreCase = true)) thirdPartyTitle else window.model
+        } else {
+            key = "overall"
+            title = overallTitle
+        }
+        if (key !in buckets) {
+            order.add(key)
+            titles[key] = title
+            buckets[key] = mutableListOf()
+        }
+        buckets[key]!!.add(window)
+    }
+    return order.map { key -> key to (titles[key] to buckets[key]!!.toList()) }
+}
+
 @Composable
-private fun QuotaWindowRow(window: AgentQuotaWindow) {
+private fun QuotaWindowRow(window: AgentQuotaWindow, insideGroup: Boolean, thirdPartyTitle: String) {
     val label = when {
-        window.scope == "five_hour" && window.model == null -> stringResource(R.string.quota_window_five_hour)
-        window.scope == "weekly" && window.model == null -> stringResource(R.string.quota_window_weekly)
         window.scope == "credits" -> stringResource(R.string.quota_window_credits)
+        (insideGroup || window.model.isNullOrBlank()) && window.scope == "five_hour" -> stringResource(R.string.quota_window_five_hour)
+        (insideGroup || window.model.isNullOrBlank()) && window.scope == "weekly" -> stringResource(R.string.quota_window_weekly)
+        !window.model.isNullOrBlank() -> {
+            val pool = if (window.model.equals("3p", ignoreCase = true) || window.model.equals("third-party", ignoreCase = true)) thirdPartyTitle else window.model
+            when (window.scope) {
+                "five_hour" -> "$pool 5h"
+                "weekly" -> "$pool 7d"
+                else -> window.label
+            }
+        }
         else -> window.label
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -339,7 +406,7 @@ private fun QuotaWindowRow(window: AgentQuotaWindow) {
             }
         }
 
-        window.resetsAt?.let { resetsAt ->
+        window.resetsAt?.takeIf { it.epochSecond > 86_400L }?.let { resetsAt ->
             Text(
                 formatResetLine(resetsAt),
                 color = MobileDesign.Muted,

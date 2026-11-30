@@ -197,6 +197,7 @@
 "mac.quota.hook.enable" = "开启采集";
 "mac.quota.hook.remove" = "移除钩子";
 "mac.quota.source.statusline" = "statusLine";
+"mac.quota.source.appServer" = "Codex 实时";
 "mac.quota.source.transcript" = "本地会话";
 "mac.quota.source.screen" = "终端提示";
 "mac.quota.source.unavailable" = "暂无数据";
@@ -207,5 +208,15 @@
 "mac.quota.window.fiveHour" = "5 小时窗口";
 "mac.quota.window.weekly" = "每周窗口";
 "mac.quota.window.credits" = "余额";
+"mac.quota.group.overall" = "全部模型";
+"mac.quota.pool.thirdParty" = "第三方模型";
 "mac.quota.resetsAt" = "重置于 %@";
 "mac.quota.resetsAtCountdown" = "重置于 %1$@（%2$@后）";
+"mac.menu.checkUpdates" = "检查更新…";
+"mac.update.title" = "软件更新";
+"mac.update.autoCheck" = "自动检查更新";
+"mac.update.autoInstall" = "在后台自动下载并安装更新";
+"mac.update.autoCheck.hint" = "优先使用签名的二进制增量补丁更新；无可用增量时自动全量原地覆盖安装。";
+"mac.update.checkNow" = "检查更新";
+"mac.update.lastChecked" = "上次检查：%@";
+"mac.update.deltaHint" = "优先应用已签名的增量补丁，无可用增量时自动全量原地覆盖安装并重启。";

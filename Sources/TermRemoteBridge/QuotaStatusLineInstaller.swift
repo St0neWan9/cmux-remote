@@ -93,6 +93,7 @@ public struct QuotaStatusLineInstaller: Sendable {
         if install {
             var statusLine = root["statusLine"] as? [String: Any] ?? [:]
             let existingCommand = (statusLine["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existingType = (statusLine["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let chainedOriginal: String?
             if let existingCommand, !existingCommand.isEmpty {
                 if existingCommand.contains(AgentQuotaService.statusLineMarker) {
@@ -104,15 +105,23 @@ public struct QuotaStatusLineInstaller: Sendable {
                 chainedOriginal = nil
             }
             let desired = buildCommand(agent: agent, executable: executable, statePath: statePath, chainedOriginal: chainedOriginal)
-            let hadPriorStatusLine = root["statusLine"] != nil
-            if existingCommand == desired, hadPriorStatusLine {
+            let hasPriorCustomCommand = chainedOriginal != nil
+            let needsTypeFix = existingType == nil || existingType!.isEmpty
+            let needsAntigravityFlags = agent == "antigravity" && (
+                (statusLine["enabled"] as? Bool) != true ||
+                (!hasPriorCustomCommand && (statusLine["stack_with_default"] as? Bool) != true)
+            )
+            if existingCommand == desired, !needsTypeFix, !needsAntigravityFlags {
                 return .unchanged
             }
-            statusLine["type"] = statusLine["type"] ?? "command"
+            statusLine["type"] = needsTypeFix ? "command" : existingType
             statusLine["command"] = desired
-            if agent == "antigravity", !hadPriorStatusLine {
-                // Keep Antigravity's native status bar visible when our silent collector runs.
-                statusLine["stack_with_default"] = true
+            if agent == "antigravity" {
+                statusLine["enabled"] = true
+                if !hasPriorCustomCommand {
+                    // Keep Antigravity's native status bar visible when our silent collector runs.
+                    statusLine["stack_with_default"] = true
+                }
             }
             root["statusLine"] = statusLine
         } else {
@@ -129,7 +138,7 @@ public struct QuotaStatusLineInstaller: Sendable {
             }
         }
 
-        let output = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        let output = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         guard output.count <= Self.maxSettingsBytes else {
             throw BridgeError("too_large", "The settings file exceeds the size limit.", status: 413)
         }

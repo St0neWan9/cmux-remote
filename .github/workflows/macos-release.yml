@@ -52,6 +52,11 @@ jobs:
           # per submission rather than failing a package whose signature is already fine.
           CMUX_REMOTE_NOTARY_TIMEOUT_SECONDS: '10800'
         run: python3 scripts/with-macos-signing.py scripts/package-macos.sh --notarize
+      - name: Generate Sparkle appcast and delta patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CMUX_REMOTE_SPARKLE_PRIVATE_KEY: ${{ secrets.CMUX_REMOTE_SPARKLE_PRIVATE_KEY }}
+        run: scripts/generate-sparkle-appcast.sh
       - uses: actions/upload-artifact@v4
         with:
           name: term-remote-macos-${{ env.CMUX_REMOTE_MAC_VERSION }}

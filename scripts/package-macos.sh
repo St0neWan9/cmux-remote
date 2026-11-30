@@ -31,6 +31,7 @@ rm -rf "$out"
 mkdir -p "$dist"
 echo "Packaging term remote $version ($build)"
 
+scripts/ensure-sparkle.sh
 python3 scripts/generate-macos-project.py >/dev/null
 swift build -c release --arch arm64 --arch x86_64 --product term-remote
 helper_source="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/term-remote"
@@ -54,7 +55,15 @@ for binary in "$main_binary" "$helper"; do
 done
 
 sign() { codesign --force --options runtime --timestamp --sign "$identity" "$@"; }
-# Inside-out: nested code first, the bundle last, so the outer seal covers final bytes.
+# Inside-out: Sparkle nested XPC/Updater binaries and dylibs first, frameworks next, outer bundle last.
+sparkle_v="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
+if [[ -d "$sparkle_v" ]]; then
+  for xpc in "$sparkle_v"/XPCServices/*.xpc; do
+    [[ -d "$xpc" ]] && sign "$xpc"
+  done
+  [[ -f "$sparkle_v/Autoupdate" ]] && sign "$sparkle_v/Autoupdate"
+  [[ -d "$sparkle_v/Updater.app" ]] && sign "$sparkle_v/Updater.app"
+fi
 while IFS= read -r -d '' nested; do sign "$nested"; done < <(find "$app/Contents" \( -name '*.dylib' -o -name '*.framework' \) -print0)
 sign "$helper"
 sign "$app"

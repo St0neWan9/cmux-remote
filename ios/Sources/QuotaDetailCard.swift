@@ -26,7 +26,7 @@ struct QuotaDetailCard: View {
                 if index > 0 {
                     Divider()
                 }
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
                         Text(displayName(for: entry.agent))
                             .font(.subheadline.weight(.semibold))
@@ -50,9 +50,20 @@ struct QuotaDetailCard: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(entry.windows) { window in
-                                windowRow(window)
+                        let groups = windowGroups(entry.windows)
+                        let showHeaders = groups.filter { $0.id != "credits" }.count > 1
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(groups, id: \.id) { group in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if showHeaders, let heading = group.title {
+                                        Text(heading)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    ForEach(group.windows) { window in
+                                        windowRow(window, insideGroup: showHeaders && group.title != nil)
+                                    }
+                                }
                             }
                         }
                     }
@@ -62,11 +73,39 @@ struct QuotaDetailCard: View {
         .modifier(FloatingSurface())
     }
 
+    private func windowGroups(_ windows: [AgentQuotaWindow]) -> [(id: String, title: String?, windows: [AgentQuotaWindow])] {
+        var order: [String] = []
+        var grouped: [String: (title: String?, windows: [AgentQuotaWindow])] = [:]
+        for window in windows {
+            let key: String
+            let title: String?
+            if window.scope == "credits" {
+                key = "credits"
+                title = nil
+            } else if let model = window.model, !model.isEmpty {
+                key = "model:\(model.lowercased())"
+                title = localizedPoolName(model)
+            } else {
+                key = "overall"
+                title = String(localized: "quota.group.overall")
+            }
+            if grouped[key] == nil {
+                order.append(key)
+                grouped[key] = (title, [])
+            }
+            grouped[key]?.windows.append(window)
+        }
+        return order.compactMap { key in
+            guard let item = grouped[key] else { return nil }
+            return (id: key, title: item.title, windows: item.windows)
+        }
+    }
+
     @ViewBuilder
-    private func windowRow(_ window: AgentQuotaWindow) -> some View {
+    private func windowRow(_ window: AgentQuotaWindow, insideGroup: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(localizedWindowLabel(window))
+                Text(localizedWindowLabel(window, insideGroup: insideGroup))
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                 Spacer(minLength: 8)
@@ -112,15 +151,30 @@ struct QuotaDetailCard: View {
         }
     }
 
-    private func localizedWindowLabel(_ window: AgentQuotaWindow) -> String {
-        if window.scope == "five_hour", window.model == nil {
-            return String(localized: "quota.window.five_hour")
+    private func localizedPoolName(_ model: String) -> String {
+        let lower = model.lowercased()
+        if lower == "3p" || lower == "third-party" {
+            return String(localized: "quota.pool.third_party")
         }
-        if window.scope == "weekly", window.model == nil {
-            return String(localized: "quota.window.weekly")
-        }
+        return model
+    }
+
+    private func localizedWindowLabel(_ window: AgentQuotaWindow, insideGroup: Bool) -> String {
         if window.scope == "credits" {
             return String(localized: "quota.window.credits")
+        }
+        if insideGroup || window.model == nil {
+            if window.scope == "five_hour" {
+                return String(localized: "quota.window.five_hour")
+            }
+            if window.scope == "weekly" {
+                return String(localized: "quota.window.weekly")
+            }
+        }
+        if let model = window.model {
+            let pool = localizedPoolName(model)
+            if window.scope == "five_hour" { return "\(pool) 5h" }
+            if window.scope == "weekly" { return "\(pool) 7d" }
         }
         return window.label
     }
@@ -146,7 +200,7 @@ struct QuotaDetailCard: View {
     }
 
     private func resetDescription(for date: Date?) -> String? {
-        guard let date else { return nil }
+        guard let date, date.timeIntervalSince1970 > 86_400 else { return nil }
         let now = Date()
         let timeStr = Calendar.current.isDateInToday(date)
             ? date.formatted(date: .omitted, time: .shortened)

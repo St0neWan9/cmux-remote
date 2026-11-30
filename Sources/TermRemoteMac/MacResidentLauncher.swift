@@ -76,6 +76,17 @@ public actor MacResidentLauncher {
         }
         throw BridgeError("resident_starting", "The resident service is still starting. Refresh its status.")
     }
+    /// Stops the bundled resident right before Sparkle swaps the app bundle in place and relaunches,
+    /// ensuring the upgraded app launches its new `Contents/Helpers/term-remote` helper immediately.
+    public func stopForUpdate() async {
+        if let child = process {
+            child.terminate()
+            await child.waitForExit()
+            process = nil
+        } else {
+            try? await stopStale()
+        }
+    }
     /// Watches the resident for as long as the task lives, replacing it when it exits.
     ///
     /// A resident that crashed while the app was idle used to leave the phone with no Bridge at all until the

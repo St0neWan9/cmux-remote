@@ -174,7 +174,7 @@ struct Main {
                     attachments: TuiAttachmentStore(directory: state.directory)))
             }
             let executablePath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
-            let quota = AgentQuotaService(stateDirectory: state.directory, home: home, codexRoot: roots[1], executablePath: executablePath)
+            let quota = AgentQuotaService(stateDirectory: state.directory, home: home, codexRoot: roots[1], codexAppServer: CodexAppServerQuotaReader(), executablePath: executablePath)
             await service.attachQuota(quota)
             let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
                                            sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)

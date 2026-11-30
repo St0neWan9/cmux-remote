@@ -4,6 +4,14 @@
 <dict>
 	<key>LSUIElement</key>
 	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/St0neWan9/cmux-remote/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>EqEuU5kFsDGqMA/3RB/sUI3JQJjEQNu+1LUO1rHc1cI=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>21600</integer>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

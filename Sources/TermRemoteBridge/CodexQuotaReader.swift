@@ -6,7 +6,7 @@ import TermRemoteCore
 /// Bounded to the newest session files and tail bytes so quota reads stay fast and never block the Bridge.
 public struct CodexQuotaReader: Sendable {
     private static let maxFiles = 20
-    private static let maxTailBytes = 262_144
+    private static let maxTailBytes = 1_048_576
     private let codexRoot: URL
 
     public init(home: URL, codexRoot: URL? = nil) {
@@ -64,8 +64,8 @@ public struct CodexQuotaReader: Sendable {
                 let clampedUsed = min(100, max(0, used))
                 let remaining = min(100, max(0, 100 - clampedUsed))
                 let minutes = (bucket["window_minutes"] as? NSNumber)?.intValue
-                let resetsAt = number(bucket["resets_at"]).map { Date(timeIntervalSince1970: $0) }
-                let (scope, windowTag) = classifyWindow(minutes: minutes, slot: slot, model: modelLabel)
+                let resetsAt = number(bucket["resets_at"]).flatMap { $0 > 86_400 ? Date(timeIntervalSince1970: $0) : nil }
+                let (scope, windowTag) = classifyWindow(minutes: minutes, slot: slot)
                 let label = modelLabel.map { "\($0) \(windowTag)" } ?? windowTag
                 windows.append(AgentQuotaWindow(
                     id: "codex:\(limitID):\(slot)",
@@ -103,18 +103,18 @@ public struct CodexQuotaReader: Sendable {
         )
     }
 
-    private func classifyWindow(minutes: Int?, slot: String, model: String?) -> (scope: String, tag: String) {
+    private func classifyWindow(minutes: Int?, slot: String) -> (scope: String, tag: String) {
         if let minutes {
             if minutes <= 360 {
-                return (model != nil ? "model" : "five_hour", "\(max(1, minutes / 60))h")
+                return ("five_hour", "\(max(1, minutes / 60))h")
             }
             if minutes >= 1_440 {
                 let days = max(1, minutes / 1_440)
-                return (model != nil ? "model" : "weekly", "\(days)d")
+                return ("weekly", "\(days)d")
             }
-            return (model != nil ? "model" : "other", "\(minutes)m")
+            return ("other", "\(minutes)m")
         }
-        return (model != nil ? "model" : (slot == "primary" ? "five_hour" : "weekly"), slot == "primary" ? "5h" : "7d")
+        return (slot == "primary" ? "five_hour" : "weekly", slot == "primary" ? "5h" : "7d")
     }
 
     private func newestSessionFiles(under root: URL, limit: Int) -> [URL] {

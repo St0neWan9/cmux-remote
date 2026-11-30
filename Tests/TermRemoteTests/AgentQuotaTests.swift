@@ -34,7 +34,7 @@ import TermRemoteClient
         #expect(abs((seven.remainingPercent ?? 0) - 58.8) < 0.01)
 
         let sonnet = try #require(entry.windows.first { $0.id == "claude:seven_day_sonnet" })
-        #expect(sonnet.scope == "model")
+        #expect(sonnet.scope == "weekly")
         #expect(sonnet.model == "Sonnet")
         #expect(sonnet.remainingPercent == 88.0)
 
@@ -132,7 +132,7 @@ import TermRemoteClient
         #expect(weekly.scope == "weekly")
         #expect(weekly.remainingPercent == 65.0)
         let spark = try #require(entry.windows.first { $0.id == "codex:codex_bengalfox:primary" })
-        #expect(spark.scope == "model")
+        #expect(spark.scope == "weekly")
         #expect(spark.model == "GPT-5.3-Codex-Spark")
         #expect(spark.remainingPercent == 90.0)
         let credits = try #require(entry.windows.first { $0.scope == "credits" })
@@ -195,9 +195,9 @@ import TermRemoteClient
         """
         try Data(originalClaude.utf8).write(to: claudeSettings)
 
-        // Antigravity has a settings file with no statusLine yet.
+        // Antigravity ships with an empty placeholder statusLine (`type: ""`, `command: ""`, `enabled: true`).
         let agySettings = agyDir.appendingPathComponent("settings.json")
-        try Data("{\"theme\": \"light\"}".utf8).write(to: agySettings)
+        try Data("{\"theme\": \"light\", \"statusLine\": {\"type\": \"\", \"command\": \"\", \"enabled\": true}}".utf8).write(to: agySettings)
 
         let installer = QuotaStatusLineInstaller()
         let claudeOutcome = try installer.install(agent: "claude", home: home, executable: "/usr/local/bin/term-remote", statePath: "/tmp/state")
@@ -215,9 +215,11 @@ import TermRemoteClient
         #expect(taggedClaudeCmd.contains(AgentQuotaService.statusLineMarker))
         #expect(QuotaStatusLineInstaller.decodeChainedCommand(from: taggedClaudeCmd) == "echo 'my-custom-bar'")
 
-        // Verify Antigravity set stack_with_default: true.
+        // Verify Antigravity repaired empty `type` to `"command"`, kept `enabled: true`, and set `stack_with_default: true`.
         let agyObj = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: agySettings)) as? [String: Any])
         let agyStatus = try #require(agyObj["statusLine"] as? [String: Any])
+        #expect(agyStatus["type"] as? String == "command")
+        #expect(agyStatus["enabled"] as? Bool == true)
         #expect(agyStatus["stack_with_default"] as? Bool == true)
 
         // Idempotent second install returns .unchanged.
@@ -297,5 +299,117 @@ import TermRemoteClient
         } catch {
             #expect((error as? BridgeError)?.status == 401 || (error as? BridgeError)?.code == "unauthorized")
         }
+    }
+
+    @Test func claudeCacheReadsPlanTierFableAndResetsExpiredWindows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let config = root.appendingPathComponent(".claude.json")
+        let claudeJSON = """
+        {
+          "oauthAccount": {
+            "organizationType": "claude_max",
+            "organizationRateLimitTier": "default_claude_max_5x"
+          },
+          "cachedUsageUtilization": {
+            "fetchedAtMs": 1795970933799,
+            "utilization": {
+              "limits": [
+                { "kind": "session", "group": "session", "percent": 100, "resets_at": "2026-11-29T17:40:00Z", "scope": null },
+                { "kind": "weekly_all", "group": "weekly", "percent": 48, "resets_at": "2026-11-30T05:00:00Z", "scope": null },
+                { "kind": "weekly_scoped", "group": "weekly", "percent": 26, "resets_at": "2026-11-30T05:00:00Z", "scope": { "model": { "display_name": "Fable" } } }
+              ]
+            }
+          }
+        }
+        """
+        try Data(claudeJSON.utf8).write(to: config)
+
+        let service = AgentQuotaService(stateDirectory: root, home: root, claudeConfigFile: config)
+        // Evaluate after 5h reset (17:40Z) but before 7d reset (05:00Z next day).
+        let after5hReset = try Date("2026-11-29T23:00:00Z", strategy: .iso8601)
+        let snapshot = await service.snapshot(now: after5hReset)
+        let claude = try #require(snapshot.agents.first { $0.agent == "claude" })
+        #expect(claude.planTier == "Max 5x")
+        #expect(claude.windows.map(\.id) == ["claude:five_hour", "claude:seven_day", "claude:seven_day_fable"])
+        #expect(claude.windows[0].remainingPercent == 100)
+        #expect(claude.windows[0].resetsAt == nil)
+        #expect(claude.windows[1].remainingPercent == 52)
+        #expect(claude.windows[2].model == "Fable")
+        #expect(claude.windows[2].remainingPercent == 74)
+    }
+
+    @Test func antigravityGroupsByPoolAndStripsEpochZeroReset() throws {
+        let now = Date(timeIntervalSince1970: 1_795_980_000)
+        let json = """
+        {
+          "plan_tier": "Google AI Ultra",
+          "quota": {
+            "3p-5h": { "remaining_fraction": 1.0, "reset_time": "1970-01-01T00:00:00Z" },
+            "3p-weekly": { "remaining_fraction": 0.13, "reset_time": "2026-12-03T12:45:29Z" },
+            "gemini-5h": { "remaining_fraction": 0.18, "reset_time": "2026-11-30T04:00:00Z" },
+            "gemini-weekly": { "remaining_fraction": 0.15, "reset_time": "2026-12-03T07:05:54Z" }
+          }
+        }
+        """
+        let entry = try #require(QuotaStatusLineParser().parseStatusLine(agent: "antigravity", data: Data(json.utf8), now: now))
+        // Gemini 5h & 7d together first, then 3P 5h & 7d together.
+        #expect(entry.windows.map(\.id) == [
+            "antigravity:gemini-5h",
+            "antigravity:gemini-weekly",
+            "antigravity:3p-5h",
+            "antigravity:3p-weekly"
+        ])
+        #expect(entry.windows[2].model == "Third-Party")
+        #expect(entry.windows[2].resetsAt == nil)
+    }
+
+    @Test func codexAppServerReaderParsesLiveRateLimitsAndOverridesStaleTranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rpcResponse = """
+        {
+          "id": 2,
+          "result": {
+            "rateLimitsByLimitId": {
+              "codex": {
+                "limitId": "codex",
+                "limitName": null,
+                "primary": { "usedPercent": 11, "windowDurationMins": 10080, "resetsAt": 1796577666 },
+                "secondary": null,
+                "credits": { "hasCredits": true, "unlimited": false, "balance": "57989.8840050000" },
+                "planType": "pro"
+              },
+              "codex_spark": {
+                "limitId": "codex_spark",
+                "limitName": "GPT-5.3-Codex-Spark",
+                "primary": { "usedPercent": 20, "windowDurationMins": 300, "resetsAt": 1796000000 },
+                "secondary": { "usedPercent": 5, "windowDurationMins": 10080, "resetsAt": 1796577666 },
+                "planType": "pro"
+              }
+            }
+          }
+        }
+        """
+        let liveReader = CodexAppServerQuotaReader(query: { Data(rpcResponse.utf8) })
+        let service = AgentQuotaService(stateDirectory: root, home: root, codexAppServer: liveReader)
+        let snapshot = await service.snapshot()
+        let codex = try #require(snapshot.agents.first { $0.agent == "codex" })
+        #expect(codex.source == "app_server")
+        #expect(codex.planTier == "Pro")
+        #expect(codex.windows.map(\.id) == [
+            "codex:codex:primary",
+            "codex:codex_spark:primary",
+            "codex:codex_spark:secondary",
+            "codex:credits"
+        ])
+        #expect(codex.windows[0].remainingPercent == 89)
+        #expect(codex.windows[1].remainingPercent == 80)
+        #expect(codex.windows[2].remainingPercent == 95)
+        #expect(codex.windows[3].remainingAmount == 57989.884005)
     }
 }

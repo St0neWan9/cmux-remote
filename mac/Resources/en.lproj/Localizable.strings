@@ -197,6 +197,7 @@
 "mac.quota.hook.enable" = "Enable Hook";
 "mac.quota.hook.remove" = "Remove Hook";
 "mac.quota.source.statusline" = "statusLine";
+"mac.quota.source.appServer" = "Codex CLI";
 "mac.quota.source.transcript" = "Local sessions";
 "mac.quota.source.screen" = "Terminal banner";
 "mac.quota.source.unavailable" = "No data";
@@ -207,5 +208,15 @@
 "mac.quota.window.fiveHour" = "5-hour window";
 "mac.quota.window.weekly" = "Weekly window";
 "mac.quota.window.credits" = "Credits";
+"mac.quota.group.overall" = "All Models";
+"mac.quota.pool.thirdParty" = "Third-Party";
 "mac.quota.resetsAt" = "Resets %@";
 "mac.quota.resetsAtCountdown" = "Resets %1$@ (in %2$@)";
+"mac.menu.checkUpdates" = "Check for Updates…";
+"mac.update.title" = "Updates";
+"mac.update.autoCheck" = "Automatically check for updates";
+"mac.update.autoInstall" = "Automatically download and install updates in the background";
+"mac.update.autoCheck.hint" = "Uses signed binary delta updates when available, or full in-place replacement otherwise.";
+"mac.update.checkNow" = "Check for Updates";
+"mac.update.lastChecked" = "Last checked %@";
+"mac.update.deltaHint" = "Applies signed incremental delta patches when available, falling back to full in-place installation and relaunch.";

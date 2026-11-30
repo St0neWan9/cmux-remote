@@ -20,15 +20,40 @@ public struct QuotaStatusLineParser: Sendable {
         }
     }
 
-    /// Parses Claude Code's `rate_limits` object (`five_hour`, `seven_day`, and any optional per-model weekly caps).
+    /// Parses Claude Code's `rate_limits` object (`five_hour`, `seven_day`, per-model caps, and `extra_usage`).
     private func parseClaudeStatusLine(_ root: [String: Any], now: Date) -> AgentQuotaEntry? {
         guard let limits = root["rate_limits"] as? [String: Any], !limits.isEmpty else { return nil }
         var windows: [AgentQuotaWindow] = []
-        let orderedKeys = ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus"]
+        let orderedKeys = ["five_hour", "seven_day", "seven_day_sonnet", "seven_day_opus", "seven_day_fable", "five_hour_fable"]
         let extraKeys = limits.keys.filter { !orderedKeys.contains($0) }.sorted()
 
         for key in orderedKeys + extraKeys {
             guard let bucket = limits[key] as? [String: Any] else { continue }
+            if key == "extra_usage" {
+                guard bucket["is_enabled"] as? Bool == true else { continue }
+                if let used = number(bucket["utilization"]) ?? number(bucket["used_percentage"]) {
+                    let clampedUsed = min(100, max(0, used))
+                    windows.append(AgentQuotaWindow(
+                        id: "claude:extra_usage",
+                        label: "Extra Usage",
+                        scope: "credits",
+                        remainingPercent: min(100, max(0, 100 - clampedUsed)),
+                        usedPercent: clampedUsed
+                    ))
+                } else if let limit = number(bucket["monthly_limit"]), let usedCredits = number(bucket["used_credits"]), limit > 0 {
+                    let remainingAmount = max(0, limit - usedCredits)
+                    let remainingPct = min(100, max(0, (remainingAmount / limit) * 100))
+                    windows.append(AgentQuotaWindow(
+                        id: "claude:extra_usage",
+                        label: "Extra Usage",
+                        scope: "credits",
+                        remainingPercent: remainingPct,
+                        usedPercent: 100 - remainingPct,
+                        remainingAmount: remainingAmount
+                    ))
+                }
+                continue
+            }
             guard let used = number(bucket["used_percentage"]) ?? number(bucket["utilization"]) else { continue }
             let clampedUsed = min(100, max(0, used))
             let remaining = min(100, max(0, 100 - clampedUsed))
@@ -46,9 +71,14 @@ public struct QuotaStatusLineParser: Sendable {
             ))
         }
         guard !windows.isEmpty else { return nil }
+        windows.sort(by: Self.windowOrder)
+        let rawTier = (root["plan_tier"] as? String)
+            ?? (root["rate_limit_tier"] as? String)
+            ?? (root["subscription_type"] as? String)
+        let planTier = rawTier.flatMap { ClaudeQuotaCacheReader.formatPlanTier($0) ?? $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         return AgentQuotaEntry(
             agent: "claude",
-            planTier: nil,
+            planTier: planTier?.isEmpty == false ? planTier : nil,
             source: "statusline",
             updatedAt: now,
             windows: windows,
@@ -146,19 +176,31 @@ public struct QuotaStatusLineParser: Sendable {
         switch key {
         case "five_hour": return ("five_hour", "5h", nil, 300)
         case "seven_day": return ("weekly", "7d", nil, 10_080)
-        case "seven_day_sonnet": return ("model", "Sonnet 7d", "Sonnet", 10_080)
-        case "seven_day_opus": return ("model", "Opus 7d", "Opus", 10_080)
+        case "seven_day_sonnet": return ("weekly", "Sonnet 7d", "Sonnet", 10_080)
+        case "seven_day_opus": return ("weekly", "Opus 7d", "Opus", 10_080)
+        case "seven_day_fable": return ("weekly", "Fable 7d", "Fable", 10_080)
+        case "five_hour_fable": return ("five_hour", "Fable 5h", "Fable", 300)
         default:
             let lower = key.lowercased()
-            if lower.contains("five_hour") || lower.contains("5h") { return ("five_hour", key, nil, 300) }
+            if lower.contains("five_hour") || lower.contains("5h") {
+                let raw = lower
+                    .replacingOccurrences(of: "five_hour_", with: "")
+                    .replacingOccurrences(of: "5h_", with: "")
+                    .replacingOccurrences(of: "_", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayModel = raw == lower || raw.isEmpty ? nil : Self.titleCaseModel(raw)
+                return ("five_hour", displayModel.map { "\($0) 5h" } ?? "5h", displayModel, 300)
+            }
             if lower.contains("seven_day") || lower.contains("week") {
-                let model = lower
+                let raw = lower
                     .replacingOccurrences(of: "seven_day_", with: "")
                     .replacingOccurrences(of: "weekly_", with: "")
-                let displayModel = model == lower || model.isEmpty ? nil : model.capitalized
-                return (displayModel != nil ? "model" : "weekly", displayModel.map { "\($0) 7d" } ?? "7d", displayModel, 10_080)
+                    .replacingOccurrences(of: "_", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let displayModel = raw == lower || raw.isEmpty ? nil : Self.titleCaseModel(raw)
+                return ("weekly", displayModel.map { "\($0) 7d" } ?? "7d", displayModel, 10_080)
             }
-            return ("other", key, nil, nil)
+            return ("other", Self.titleCaseModel(key.replacingOccurrences(of: "_", with: " ")), nil, nil)
         }
     }
 
@@ -196,25 +238,43 @@ public struct QuotaStatusLineParser: Sendable {
     }
 
     private static func titleCaseModel(_ raw: String) -> String {
-        raw.split(separator: " ").map { word in
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased() == "3p" { return "Third-Party" }
+        return trimmed.split(separator: " ").map { word in
             let s = String(word)
-            if ["gpt", "ai", "pro"].contains(s.lowercased()) { return s.uppercased() }
+            if ["gpt", "ai", "pro", "1p"].contains(s.lowercased()) { return s.uppercased() }
+            if s.lowercased() == "3p" { return "Third-Party" }
             return s.prefix(1).uppercased() + s.dropFirst()
         }.joined(separator: " ")
     }
 
+    /// Groups windows by model/pool so each pool's 5h and 7d windows always appear side-by-side.
     static func windowOrder(_ lhs: AgentQuotaWindow, _ rhs: AgentQuotaWindow) -> Bool {
-        let rank: (String) -> Int = { scope in
-            switch scope {
-            case "five_hour": return 0
-            case "weekly": return 1
-            case "model": return 2
-            case "credits": return 3
-            default: return 4
+        let poolRank: (AgentQuotaWindow) -> (Int, String) = { window in
+            if window.scope == "credits" { return (100, window.id) }
+            guard let model = window.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
+                return (0, "")
+            }
+            switch model.lowercased() {
+            case "gemini": return (1, model)
+            case "3p", "third-party", "third-party (3p)": return (2, model)
+            case "sonnet": return (3, model)
+            case "opus": return (4, model)
+            case "fable": return (5, model)
+            default: return (10, model.lowercased())
             }
         }
-        let l = rank(lhs.scope), r = rank(rhs.scope)
-        if l != r { return l < r }
+        let durationRank: (AgentQuotaWindow) -> Int = { window in
+            if window.scope == "five_hour" || (window.windowMinutes ?? Int.max) <= 360 { return 0 }
+            if window.scope == "weekly" || (window.windowMinutes ?? 0) >= 1_440 { return 1 }
+            if window.scope == "credits" { return 3 }
+            return 2
+        }
+        let lp = poolRank(lhs), rp = poolRank(rhs)
+        if lp.0 != rp.0 { return lp.0 < rp.0 }
+        if lp.1 != rp.1 { return lp.1 < rp.1 }
+        let ld = durationRank(lhs), rd = durationRank(rhs)
+        if ld != rd { return ld < rd }
         return lhs.id < rhs.id
     }
 
@@ -225,14 +285,19 @@ public struct QuotaStatusLineParser: Sendable {
     }
 
     private func parseDate(_ raw: Any?) -> Date? {
-        if let seconds = number(raw), seconds > 1_000_000_000 {
+        if let seconds = number(raw), seconds > 86_400 {
             return Date(timeIntervalSince1970: seconds)
         }
         guard let text = raw as? String, !text.isEmpty else { return nil }
+        let parsed: Date?
         if let withFrac = try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) {
-            return withFrac
+            parsed = withFrac
+        } else {
+            parsed = try? Date(text, strategy: .iso8601)
         }
-        return try? Date(text, strategy: .iso8601)
+        // Reject epoch-zero sentinel timestamps (e.g. Antigravity's "1970-01-01T00:00:00Z" on unused 100% buckets).
+        guard let parsed, parsed.timeIntervalSince1970 > 86_400 else { return nil }
+        return parsed
     }
 
     /// Parses `"resets 12:40am"` or `"resets 3pm"` from Claude's inline warning banner into the next matching local date.

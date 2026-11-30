@@ -363,6 +363,8 @@
 "quota.window.five_hour" = "5-hour window";
 "quota.window.weekly" = "Weekly window";
 "quota.window.credits" = "Credits";
+"quota.group.overall" = "All Models";
+"quota.pool.third_party" = "Third-Party";
 "quota.waiting" = "Hook installed. Remaining quota appears after the next turn.";
 "quota.setup_hint" = "Enable the passive statusLine hook in Term Remote Settings on your Mac.";
 "quota.codex_empty" = "No Codex session files with quota data found yet.";

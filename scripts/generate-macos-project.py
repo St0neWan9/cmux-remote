@@ -37,18 +37,24 @@ for target_name, folder, suffix, extension in [('TermRemoteMac', 'Companion', ''
     product_name = product_stem + ('.appex' if extension else '.app')
     product = add(target_name + ':product', f'isa = PBXFileReference; explicitFileType = {"wrapper.app-extension" if extension else "wrapper.application"}; path = "{product_name}"; sourceTree = BUILT_PRODUCTS_DIR;')
     product_refs.append(product); all_refs.extend(refs)
-    deps, frameworks = [], []
+    deps, frameworks, embed_phases = [], [], []
     for name in (['TermRemoteMac', 'TermRemoteClient', 'TermRemoteCore', 'CmuxExtensionKit'] if extension else ['TermRemoteMac', 'TermRemoteBridge', 'TermRemoteClient', 'TermRemoteCore']):
         dep = add(target_name + ':dep:' + name, f'isa = XCSwiftPackageProductDependency; productName = {name};')
         deps.append(dep); frameworks.append(add(target_name + ':framework:' + name, f'isa = PBXBuildFile; productRef = {dep};'))
+    if not extension:
+        sparkle_ref = add('file:Sparkle.xcframework', 'isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Sparkle.xcframework; path = "../.build/sparkle/Sparkle.xcframework"; sourceTree = "<group>";')
+        all_refs.append(sparkle_ref)
+        frameworks.append(add(target_name + ':framework:Sparkle', f'isa = PBXBuildFile; fileRef = {sparkle_ref};'))
+        embed_sparkle = add(target_name + ':embed:Sparkle', f'isa = PBXBuildFile; fileRef = {sparkle_ref}; settings = {{ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }};')
+        embed_phases.append(add(target_name + ':embed-frameworks', f'isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 10; files = ({embed_sparkle}); name = "Embed Frameworks"; runOnlyForDeploymentPostprocessing = 0;'))
     sources = add(target_name + ':sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({", ".join(source_builds)}); runOnlyForDeploymentPostprocessing = 0;')
     resources = add(target_name + ':resources', f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({", ".join(resource_builds)}); runOnlyForDeploymentPostprocessing = 0;')
     frameworks_phase = add(target_name + ':frameworks', f'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ({", ".join(frameworks)}); runOnlyForDeploymentPostprocessing = 0;')
-    phases = [sources, frameworks_phase, resources]
+    phases = [sources, frameworks_phase, resources, *embed_phases]
     dependencies = []
     configs = []
     for config in ('Debug', 'Release'):
-        additional = 'APPLICATION_EXTENSION_API_ONLY = YES; SKIP_INSTALL = YES; ENABLE_APP_SANDBOX = YES; CODE_SIGN_ENTITLEMENTS = Extension/RemoteSidebar.entitlements;' if extension else 'ENABLE_APP_SANDBOX = NO; PRODUCT_MODULE_NAME = TermRemoteCompanionApp;'
+        additional = 'APPLICATION_EXTENSION_API_ONLY = YES; SKIP_INSTALL = YES; ENABLE_APP_SANDBOX = YES; CODE_SIGN_ENTITLEMENTS = Extension/RemoteSidebar.entitlements;' if extension else 'ENABLE_APP_SANDBOX = NO; PRODUCT_MODULE_NAME = TermRemoteCompanionApp; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks");'
         configs.append(add(target_name + ':' + config, f'isa = XCBuildConfiguration; name = {config}; buildSettings = {{ PRODUCT_NAME = "{product_stem}"; PRODUCT_BUNDLE_IDENTIFIER = "dev.trenta.termremote.desktop{suffix}"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = {folder}/Info.plist; INFOPLIST_KEY_CFBundleDisplayName = "Term Remote"; CODE_SIGN_STYLE = Manual; CODE_SIGN_IDENTITY = "-"; CREATE_INFOPLIST_SECTION_IN_BINARY = YES; SWIFT_STRICT_CONCURRENCY = complete; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; {additional} }};'))
     config_list = add(target_name + ':config-list', f'isa = XCConfigurationList; buildConfigurations = ({", ".join(configs)}); defaultConfigurationName = Release; defaultConfigurationIsVisible = 0;')
     targets.append(add(target_name + ':target', f'isa = PBXNativeTarget; name = {target_name}; productName = {target_name}; productType = "com.apple.product-type.{"app-extension" if extension else "application"}"; productReference = {product}; buildConfigurationList = {config_list}; buildPhases = ({", ".join(phases)}); buildRules = (); dependencies = ({", ".join(dependencies)}); packageProductDependencies = ({", ".join(deps)});'))

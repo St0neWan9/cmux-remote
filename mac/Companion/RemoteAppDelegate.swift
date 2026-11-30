@@ -25,6 +25,7 @@ import TermRemoteMac
         installMainMenu()
         Task {
             await model.start()
+            model.updater.start()
             // A silent launch shows only the menu bar icon; the acceptance fixture still needs its window.
             if !model.launch.silentLaunch || acceptanceOpenSettings { showSettings() }
         }

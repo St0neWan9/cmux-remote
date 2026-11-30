@@ -23,6 +23,8 @@ import TermRemoteCore
         menu.addItem(.separator())
         let settings = NSMenuItem(title: String(localized: "mac.menu.settings", bundle: .interface), action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self; menu.addItem(settings)
+        let checkUpdates = NSMenuItem(title: String(localized: "mac.menu.checkUpdates", bundle: .interface), action: #selector(checkForUpdates), keyEquivalent: "")
+        checkUpdates.target = self; checkUpdates.isEnabled = model.updater.canCheckForUpdates; menu.addItem(checkUpdates)
         let language = NSMenuItem(title: String(localized: "mac.menu.language", bundle: .interface), action: nil, keyEquivalent: "")
         let choices = NSMenu(title: language.title)
         for option in MacInterfaceLanguage.allCases {
@@ -38,6 +40,7 @@ import TermRemoteCore
     @objc private func showSettings() { openSettings() }
     @objc private func showPending() { model.section = "devices"; openSettings() }
     @objc private func showQuota() { model.section = "quota"; openSettings() }
+    @objc private func checkForUpdates() { model.updater.checkForUpdates() }
     private func addQuotaItems(to menu: NSMenu) {
         let active = (model.sharing.quota?.agents ?? []).filter { !$0.windows.isEmpty }
         menu.addItem(.separator())
@@ -47,13 +50,22 @@ import TermRemoteCore
             return
         }
         for entry in active {
-            let parts = entry.windows.prefix(2).compactMap { window -> String? in
+            let parts = entry.windows.prefix(3).compactMap { window -> String? in
                 guard let remaining = window.remainingPercent else { return nil }
-                let tag: String
+                let duration: String
                 switch window.scope {
-                case "five_hour": tag = "5h"
-                case "weekly": tag = "7d"
-                default: tag = window.model ?? window.label
+                case "five_hour": duration = "5h"
+                case "weekly": duration = "7d"
+                default: duration = window.label
+                }
+                let tag: String
+                if let model = window.model, !model.isEmpty {
+                    let pool = (model.lowercased() == "3p" || model.lowercased() == "third-party")
+                        ? String(localized: "mac.quota.pool.thirdParty", bundle: .interface)
+                        : model
+                    tag = "\(pool) \(duration)"
+                } else {
+                    tag = duration
                 }
                 return "\(tag) \(Int(remaining.rounded()))%"
             }

@@ -6,8 +6,8 @@ import TermRemoteBridge
 struct QuotaCommand {
     func run(options: CLIOptions, state: BridgeState) async throws {
         let home = options.value("home").map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser
-        let service = AgentQuotaService(stateDirectory: state.directory, home: home)
-        let snapshot = await service.snapshot()
+        let service = AgentQuotaService(stateDirectory: state.directory, home: home, codexAppServer: CodexAppServerQuotaReader())
+        let snapshot = await service.snapshot(forceRefresh: true)
         if options.value("format") == "json" {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601

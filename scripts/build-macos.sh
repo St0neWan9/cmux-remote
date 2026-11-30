@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scripts/ensure-sparkle.sh
 python3 scripts/generate-macos-project.py
 swift build --jobs 6 --product term-remote
 # Keep the old command name pointing at the renamed binary for local scripts.
