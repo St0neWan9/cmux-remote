@@ -204,6 +204,8 @@
 "mac.quota.waiting" = "Hook installed. Remaining quota appears after the next turn in this CLI.";
 "mac.quota.hookHint" = "Enable the reversible statusLine hook (preserving any existing statusLine) to collect remaining quota automatically.";
 "mac.quota.codexEmpty" = "No Codex session files with quota data found under ~/.codex/sessions yet.";
+"mac.quota.billing.api" = "API";
+"mac.quota.apiNote" = "This Claude Code session is on API billing. No subscription quota window applies.";
 "mac.quota.remainingPercent" = "%d%% left";
 "mac.quota.window.fiveHour" = "5-hour window";
 "mac.quota.window.weekly" = "Weekly window";

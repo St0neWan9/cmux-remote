@@ -204,6 +204,8 @@
 "mac.quota.waiting" = "已开启采集，下一次在该 CLI 对话后即可显示剩余配额与重置时间。";
 "mac.quota.hookHint" = "开启可逆的 statusLine 钩子（保留原有状态栏配置）即可自动采集剩余配额。";
 "mac.quota.codexEmpty" = "尚未在 ~/.codex/sessions 中检测到包含配额数据的 Codex 会话文件。";
+"mac.quota.billing.api" = "API";
+"mac.quota.apiNote" = "该 Claude Code 会话使用 API 计费，不适用订阅配额窗口。";
 "mac.quota.remainingPercent" = "剩 %d%%";
 "mac.quota.window.fiveHour" = "5 小时窗口";
 "mac.quota.window.weekly" = "每周窗口";
