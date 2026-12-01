@@ -165,6 +165,7 @@ private final class SystemProcess: RunningProcess, @unchecked Sendable {
     private let exits: AsyncStream<Void>
     init(url: URL, arguments: [String]) throws {
         process.executableURL = url; process.arguments = arguments
+        process.environment = ResidentEnvironment.sanitized(ProcessInfo.processInfo.environment)
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         (exits, exited) = AsyncStream<Void>.makeStream()
         process.terminationHandler = { [exited] _ in exited.finish() }
