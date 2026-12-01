@@ -24,6 +24,10 @@ public actor ProviderRegistry {
 
     public func provider(id: String) -> (any TerminalProvider)? { providers[id] }
 
+    /// Whether this provider is present, so a late-appearing source can be
+    /// registered once instead of being probed on every pass.
+    public func contains(id: String) -> Bool { providers[id] != nil }
+
     public func all() -> [any TerminalProvider] { order.compactMap { providers[$0] } }
 
     /// Every registered provider, including one whose connection is currently

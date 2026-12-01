@@ -2,20 +2,43 @@ import TermRemoteCore
 
 /// Aggregates local desktop and discovered daemon resources under one phone pairing and scope model.
 public actor CmuxBackendRouter: CmuxControlling {
-    private let desktop: (any CmuxControlling)?
+    private var desktop: (any CmuxControlling)?
     private let discovery: TuiSocketDiscovery
     private let factory: @Sendable (String) -> TuiControlAdapter
     private var daemons: [String: TuiControlAdapter] = [:]
-    public init(desktop: (any CmuxControlling)?, discovery: TuiSocketDiscovery, factory: @escaping @Sendable (String) -> TuiControlAdapter) {
-        self.desktop = desktop; self.discovery = discovery; self.factory = factory
+    /// Resolves the local desktop cmux again. A Bridge usually starts before the
+    /// cmux app, and `SourceBackends` used to settle that answer once at launch;
+    /// a source that opens later has to be found while the resident is running.
+    private let resolveDesktop: (@Sendable () async -> (any CmuxControlling)?)?
+    /// How long a failed desktop probe waits before the next one.
+    private let desktopRetry: Duration
+    private var nextDesktopAttempt = ContinuousClock.now
+    public init(desktop: (any CmuxControlling)?, resolveDesktop: (@Sendable () async -> (any CmuxControlling)?)? = nil,
+                desktopRetry: Duration = .seconds(15), discovery: TuiSocketDiscovery,
+                factory: @escaping @Sendable (String) -> TuiControlAdapter) {
+        self.desktop = desktop; self.resolveDesktop = resolveDesktop; self.desktopRetry = desktopRetry
+        self.discovery = discovery; self.factory = factory
     }
     /// Injected daemon instances make backend routing testable without host discovery.
     public init(desktop: (any CmuxControlling)?, daemon: TuiControlAdapter) {
-        self.desktop = desktop; discovery = TuiSocketDiscovery(directories: [])
+        self.desktop = desktop; resolveDesktop = nil; desktopRetry = .seconds(15)
+        discovery = TuiSocketDiscovery(directories: [])
         factory = { _ in daemon }
         self.daemons = ["injected": daemon]
     }
+    /// Probes the local desktop when it is missing or when its last request
+    /// failed. The probe is rate limited so a closed cmux costs one short call
+    /// per window rather than one per phone request.
+    private func refreshDesktop() async {
+        guard desktop == nil, let resolveDesktop, ContinuousClock.now >= nextDesktopAttempt else { return }
+        nextDesktopAttempt = ContinuousClock.now.advanced(by: desktopRetry)
+        if let candidate = await resolveDesktop() {
+            desktop = candidate
+            BridgeLog.shared.info("backend", "local cmux desktop became available")
+        }
+    }
     public func request(_ method: String, params: [String: JSONValue]) async throws -> JSONValue {
+        await refreshDesktop()
         for path in try discovery.sockets() where daemons[path] == nil { daemons[path] = factory(path) }
         guard daemons.count <= 32 else { throw BridgeError("too_large", "The backend routing table is full.", status: 413) }
         if ["workspace.list", "vault.sessions", "chat.sessions.dump"].contains(method) {
@@ -24,7 +47,11 @@ public actor CmuxBackendRouter: CmuxControlling {
             var identities = Set<String>()
             if let desktop {
                 do { rows = try await desktop.request(method, params: params)[key].array ?? []; available = true; sources += Array(repeating: "desktop", count: rows.count) }
-                catch { errors.append(.string((error as? BridgeError)?.code ?? "socket_unavailable")) }
+                catch {
+                    errors.append(.string((error as? BridgeError)?.code ?? "socket_unavailable"))
+                    // A desktop that stopped answering is re-probed; cmux may reopen later.
+                    if (error as? BridgeError)?.code == "socket_unavailable" { self.desktop = nil }
+                }
             }
             for path in daemons.keys.sorted() {
                 do {
@@ -33,7 +60,11 @@ public actor CmuxBackendRouter: CmuxControlling {
                     rows += items; available = true; sources += Array(repeating: String(path.split(separator: "/").last ?? "daemon"), count: items.count)
                 } catch { errors.append(.string((error as? BridgeError)?.code ?? "socket_unavailable")) }
             }
-            guard available, rows.count <= 4096 else { throw BridgeError("socket_unavailable", "No local cmux backend is available.", status: 503) }
+            // No backend at all is the Rex-only case: the generic routes answer
+            // empty instead of failing, and a source that opens later joins on a
+            // following request.
+            guard available else { return .object([key: .array([]), "backend_errors": .array(errors)]) }
+            guard rows.count <= 4096 else { throw BridgeError("too_large", "A backend returned an invalid inventory.", status: 502) }
             let field = key == "workspaces" ? "id" : "session_id"
             var ids = rows.map { $0[field].string?.lowercased() }
             // A resumed Codex session keeps its ID and writes a new transcript file, so one backend lists it once
@@ -69,9 +100,11 @@ public actor CmuxBackendRouter: CmuxControlling {
         }
         if method == "system.ping" {
             var active = 0
-            if let desktop, (try? await desktop.request(method, params: params)) != nil { active += 1 }
+            if let desktop {
+                if (try? await desktop.request(method, params: params)) != nil { active += 1 }
+                else { self.desktop = nil }
+            }
             for daemon in daemons.values where (try? await daemon.request(method, params: params)) != nil { active += 1 }
-            guard active > 0 else { throw BridgeError("socket_unavailable", "No local cmux backend is available.", status: 503) }
             return .object(["active_backends": .number(Double(active))])
         }
         if method == "system.capabilities" {
