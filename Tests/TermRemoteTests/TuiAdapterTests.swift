@@ -45,6 +45,28 @@ import TermRemoteCore
         let after = try await service(bridge).sessions(); #expect(after.count == 1 && after[0].state == "ended")
         #expect(try await service(adapter(source)).sessions().isEmpty)
     }
+    /// Agents restored into unfocused tabs ran for hours while cmux-tui still reported their terminals as
+    /// `launching` with `running` false, and they were missing from the phone.
+    @Test func aLaunchingTerminalAHookAgentHoldsIsListedAndWritable() async throws {
+        let source = TuiResourceFixture(), bridge = adapter(source), session = service(bridge)
+        await source.setTerminalField("running", .bool(false)); await source.setTerminalField("lifecycle", .string("launching"))
+        await source.setTerminalField("title", .string("✳ Restored conversation"))
+        let listed = try #require(try await session.sessions().first)
+        #expect(listed.state != "ended"); #expect(listed.writable)
+        #expect(try await bridge.request("workspace.list", params: [:])["workspaces"].array?.first?["live"].bool == true)
+        _ = try await session.send(id: listed.id, request: .init(text: "still here"))
+        #expect(await source.effects.first?.1["terminal"]?.string == TuiResourceFixture.terminal)
+    }
+    /// A terminal that is only starting has no title yet, and a record that is not hook provenance proves nothing.
+    @Test func aLaunchingTerminalWithoutTitleOrHookAgentIsNotRunning() async throws {
+        let source = TuiResourceFixture()
+        await source.setTerminalField("running", .bool(false)); await source.setTerminalField("lifecycle", .string("launching"))
+        await source.setTerminalField("title", .string("  "))
+        #expect(try await service(adapter(source)).sessions().allSatisfy { $0.state == "ended" })
+        #expect(try await adapter(source).request("workspace.list", params: [:])["workspaces"].array?.first?["live"].bool == false)
+        await source.setTerminalField("title", .string("✳ Restored conversation")); await source.setAgentField("source", .string("socket"))
+        #expect(try await service(adapter(source)).sessions().allSatisfy { $0.state == "ended" })
+    }
     @Test func anAgentTheDaemonForgotOnARunningTerminalStaysWritable() async throws {
         let root = try temporary(); defer { try? FileManager.default.removeItem(at: root) }
         let source = TuiResourceFixture(), bridge = adapter(source, root: root), session = service(bridge, root: root)

@@ -98,8 +98,18 @@ struct TuiSessionSnapshot: Sendable {
         terminalTitles = terminals.compactMapValues { $0["title"].string }
         self.tabIDs = tabIDs; self.tabNames = tabNames; self.tabPanes = tabPanes; self.tabScreens = tabScreens
         let occupied = Set(memberships.values.flatMap { $0 })
-        let runningRaw = Set(terminals.compactMap { id, row in
-            row["running"].bool == true && row["lifecycle"].string == "running" ? id : nil })
+        // cmux-tui can leave a terminal it started in an unfocused tab at `launching` with `running` false although
+        // its program runs: Agents restored after a restart sat there for hours, title updating and screen readable,
+        // and vanished from the phone. Such a terminal counts as running only while a hook-reported Agent holds it
+        // and its program has given it a title; a terminal that is merely starting has neither.
+        let hookHeld = Set(arrays["agents"]!.compactMap { $0["source"].string == "hook" ? $0["terminal_id"].string : nil })
+        func runs(_ id: String, _ row: JSONValue) -> Bool {
+            if row["running"].bool == true && row["lifecycle"].string == "running" { return true }
+            guard row["lifecycle"].string == "launching", hookHeld.contains(id),
+                  let title = row["title"].string?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return !title.isEmpty
+        }
+        let runningRaw = Set(terminals.compactMap { id, row in runs(id, row) ? id : nil })
         let liveWorkspaces = Set(runningRaw.flatMap { memberships[$0] ?? [] })
         // A client holds the workspaces it is actually viewing. A terminal can keep running after its client
         // closed, so attachment, when the daemon reports clients, is the better sign of an open workspace.
@@ -115,15 +125,12 @@ struct TuiSessionSnapshot: Sendable {
             if let attachedWorkspaces { fields["attached"] = .bool(attachedWorkspaces.contains(raw)) }
             return .object(fields)
         }
-        runningTerminals = Set(terminals.compactMap { id, row in
-            row["running"].bool == true && row["lifecycle"].string == "running" ? identity.uuid(machine: machineID, session: sessionID, resource: id) : nil
-        })
+        runningTerminals = Set(runningRaw.map { identity.uuid(machine: machineID, session: sessionID, resource: $0) })
         var bound: [Binding] = [], claimed = Set<String>()
         for agent in arrays["agents"]! {
             guard agent["source"].string == "hook", let provider = agent["extra"]["agent"].string, ["claude", "codex", "antigravity"].contains(provider),
                   let providerSession = agent["extra"]["agent_session_id"].string, UUID(uuidString: providerSession) != nil,
-                  let terminal = agent["terminal_id"].string, let content = terminals[terminal], content["running"].bool == true,
-                  content["lifecycle"].string == "running", let scopes = memberships[terminal], scopes.count == 1, let workspace = scopes.first else { continue }
+                  let terminal = agent["terminal_id"].string, let content = terminals[terminal], runningRaw.contains(terminal), let scopes = memberships[terminal], scopes.count == 1, let workspace = scopes.first else { continue }
             guard claimed.insert(terminal).inserted else { throw BridgeError("stale_binding", "Multiple Agent records claim one terminal.", status: 409) }
             let state: String
             switch agent["state"].string {
