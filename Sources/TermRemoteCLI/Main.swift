@@ -78,6 +78,7 @@ struct Main {
             let cmux: any CmuxControlling
             let localDesktop: (any CmuxControlling)?
             let desktopSocket: String?
+            var resolveDesktop: (@Sendable () async -> (any CmuxControlling)?)? = nil
             let antigravityRoot = URL(fileURLWithPath: runtimeEnvironment["ANTIGRAVITY_APP_DATA_DIR"] ?? home.appendingPathComponent(".gemini/antigravity-cli").path)
             let roots = [URL(fileURLWithPath: runtimeEnvironment["CLAUDE_CONFIG_DIR"] ?? home.appendingPathComponent(".claude").path),
                          URL(fileURLWithPath: runtimeEnvironment["CODEX_HOME"] ?? home.appendingPathComponent(".codex").path),
@@ -97,6 +98,7 @@ struct Main {
             } else {
                 let sources = try await SourceBackends(options: options, environment: runtimeEnvironment, home: home, transcripts: transcripts, directory: state.directory, mutations: mutations)
                 cmux = sources.controller; localDesktop = sources.desktop; desktopSocket = sources.desktopSocket; transcriptRoots = roots
+                resolveDesktop = sources.resolveDesktop
             }
             let reader = TranscriptReader(generationStore: TranscriptGenerationStore(directory: state.directory))
             let service = SessionService(cmux: cmux, home: home, transcriptRoots: transcriptRoots, mutations: mutations,
@@ -112,6 +114,10 @@ struct Main {
             } else { events = nil }
             defer { events?.cancel() }
             let authority = try state.authority(name: options.value("name") ?? Host.current().localizedName ?? "cmux Bridge")
+            let cmuxProviderDescriptor = ProviderDescriptor(
+                id: ProviderIdentity.providerID(kind: .cmuxDesktop, instance: authority.host.id),
+                kind: .cmuxDesktop, name: "cmux", hostID: authority.host.id, hostName: authority.host.name,
+                capabilities: [.spaces, .layout, .terminals, .screen, .input])
             let mac: MacCompanionService?
             if let localDesktop {
                 let discovery = ResidentMacDiscovery(discovery: await MainActor.run { BridgeDiscovery() }, excludingHostID: authority.host.id, enabled: !options.contains("no-discovery"))
@@ -138,11 +144,7 @@ struct Main {
             let mirrors = RemoteMirrorService(cmux: cmux, mutations: mutations)
             let registry = ProviderRegistry()
             if let localDesktop {
-                let descriptor = ProviderDescriptor(
-                    id: ProviderIdentity.providerID(kind: .cmuxDesktop, instance: authority.host.id),
-                    kind: .cmuxDesktop, name: "cmux", hostID: authority.host.id, hostName: authority.host.name,
-                    capabilities: [.spaces, .layout, .terminals, .screen, .input])
-                try await registry.register(CmuxProvider(descriptor: descriptor, cmux: localDesktop,
+                try await registry.register(CmuxProvider(descriptor: cmuxProviderDescriptor, cmux: localDesktop,
                                                           mirrors: RemoteMirrorService(cmux: localDesktop, mutations: mutations)))
             }
             var rexForConversations: RexProvider?
@@ -179,6 +181,39 @@ struct Main {
             let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
                                            sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)
             let providers = ProviderDirectory(registry: registry)
+            // A Bridge often starts before the cmux app and the Rex server, and
+            // settles the local sources once at launch. Re-probe both while the
+            // resident runs so a source that opens later joins without a restart.
+            let backendDiscovery = Task {
+                let rexSocket = RexSocketLocation.path(home: home)
+                let rexID = ProviderIdentity.providerID(kind: .rex, instance: RexEndpoint.unix(path: rexSocket).display)
+                let localRex = !options.contains("no-rex") && options.values("rex-endpoint").isEmpty
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(20))
+                    guard !Task.isCancelled else { break }
+                    if localRex, !(await registry.contains(id: rexID)), FileManager.default.fileExists(atPath: rexSocket) {
+                        let provider = RexProvider(endpoint: .unix(path: rexSocket), label: "Rex", mutations: mutations)
+                        do {
+                            try await registry.register(provider)
+                            await service.attachRex(RexConversationSource(
+                                provider: provider, home: home, transcriptRoots: transcriptRoots, reader: reader,
+                                hookSpool: RexHookSpool(directory: state.directory.appendingPathComponent("rex-hooks", isDirectory: true)),
+                                antigravityRoot: antigravityRoot,
+                                attachments: TuiAttachmentStore(directory: state.directory)))
+                            BridgeLog.shared.info("backend", "Rex provider appeared after startup")
+                        } catch { BridgeLog.shared.warning("backend", "Late Rex provider registration failed: \(error)") }
+                    }
+                    if !options.contains("demo"), let resolveDesktop,
+                       !(await registry.contains(id: cmuxProviderDescriptor.id)), let desktop = await resolveDesktop() {
+                        do {
+                            try await registry.register(CmuxProvider(descriptor: cmuxProviderDescriptor, cmux: desktop,
+                                                                     mirrors: RemoteMirrorService(cmux: desktop, mutations: mutations)))
+                            BridgeLog.shared.info("backend", "cmux desktop provider appeared after startup")
+                        } catch { BridgeLog.shared.warning("backend", "Late cmux provider registration failed: \(error)") }
+                    }
+                }
+            }
+            defer { backendDiscovery.cancel() }
             let router = BridgeRouter(service: service, authority: authority, legacyToken: options.contains("legacy") ? try state.token() : nil,
                                       mirrors: mirrors, launcher: launcher, providers: providers, quota: quota)
             let relayRepository = RelayConfigurationRepository(directory: state.directory)

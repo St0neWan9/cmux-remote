@@ -3,8 +3,7 @@ import Testing
 import TermRemoteCore
 @testable import TermRemoteBridge
 
-private actor RoutingDesktopFixture: CmuxControlling {
-    var sends = 0
+private actor RoutingDesktopFixture: CmuxControlling {    var sends = 0
     let workspace = "99999999-1111-2222-3333-444444444444"
     func request(_ method: String, params: [String: JSONValue]) async throws -> JSONValue {
         switch method {
@@ -19,7 +18,36 @@ private actor RoutingDesktopFixture: CmuxControlling {
     }
 }
 
+private actor ResolveCounter {
+    private var count = 0
+    func next() -> Int { count += 1; return count }
+}
+
 @Suite struct TuiRoutingTests {
+    @Test func aDesktopOpenedAfterLaunchJoinsTheRunningRouter() async throws {
+        let desktop = RoutingDesktopFixture(), resource = TuiResourceFixture()
+        let daemon = TuiControlAdapter(client: resource, transcripts: .init(claudeRoot: URL(fileURLWithPath: "/missing"), codexRoot: URL(fileURLWithPath: "/missing")))
+        let counter = ResolveCounter()
+        let control = CmuxBackendRouter(desktop: nil, resolveDesktop: {
+            let attempt = await counter.next()
+            let result: (any CmuxControlling)? = attempt > 1 ? desktop : nil
+            return result
+        }, desktopRetry: .milliseconds(50), discovery: TuiSocketDiscovery(directories: []), factory: { _ in daemon })
+        // The first probe misses; the generic inventory answers empty instead of failing.
+        #expect(try await control.request("workspace.list", params: [:])["workspaces"].array?.isEmpty == true)
+        try await Task.sleep(for: .milliseconds(120))
+        // The cmux app that opened after launch is found by the same router.
+        let listing = try await control.request("workspace.list", params: [:])
+        #expect(listing["workspaces"].array?.contains { $0["id"].string == "99999999-1111-2222-3333-444444444444" } == true)
+    }
+    @Test func noBackendAtAllStillAnswersTheInventoryEmpty() async throws {
+        let daemon = TuiControlAdapter(client: TuiResourceFixture(), transcripts: .init(claudeRoot: URL(fileURLWithPath: "/missing"), codexRoot: URL(fileURLWithPath: "/missing")))
+        let control = CmuxBackendRouter(desktop: nil, discovery: TuiSocketDiscovery(directories: []), factory: { _ in daemon })
+        #expect(try await control.request("workspace.list", params: [:])["workspaces"].array?.isEmpty == true)
+        #expect(try await control.request("vault.sessions", params: [:])["sessions"].array?.isEmpty == true)
+        #expect(try await control.request("system.ping", params: [:])["active_backends"].int == 0)
+    }
+
     @Test func oneBridgeCombinesBothBackendsWithoutCollidingProviderIDsOrRoutingWritesWrongly() async throws {
         let desktop = RoutingDesktopFixture(), resource = TuiResourceFixture()
         let daemon = TuiControlAdapter(client: resource, transcripts: .init(claudeRoot: URL(fileURLWithPath: "/missing"), codexRoot: URL(fileURLWithPath: "/missing")))
