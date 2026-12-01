@@ -79,11 +79,10 @@ struct Main {
             let localDesktop: (any CmuxControlling)?
             let desktopSocket: String?
             var resolveDesktop: (@Sendable () async -> (any CmuxControlling)?)? = nil
-            let antigravityRoot = URL(fileURLWithPath: runtimeEnvironment["ANTIGRAVITY_APP_DATA_DIR"] ?? home.appendingPathComponent(".gemini/antigravity-cli").path)
-            let roots = [URL(fileURLWithPath: runtimeEnvironment["CLAUDE_CONFIG_DIR"] ?? home.appendingPathComponent(".claude").path),
-                         URL(fileURLWithPath: runtimeEnvironment["CODEX_HOME"] ?? home.appendingPathComponent(".codex").path),
-                         antigravityRoot]
-            let transcripts = TuiTranscriptLocator(claudeRoot: roots[0], codexRoot: roots[1], antigravityRoot: roots[2])
+            let dataRoots = AgentDataRoots(environment: runtimeEnvironment, home: home)
+            let antigravityRoot = dataRoots.antigravity
+            let roots = dataRoots.transcriptRoots
+            let transcripts = TuiTranscriptLocator(claudeRoot: dataRoots.claude, codexRoot: dataRoots.codex, antigravityRoot: antigravityRoot)
             let transcriptRoots: [URL]
             if options.contains("demo") {
                 let directory = state.directory.appendingPathComponent("demo", isDirectory: true)
@@ -176,7 +175,7 @@ struct Main {
                     attachments: TuiAttachmentStore(directory: state.directory)))
             }
             let executablePath = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
-            let quota = AgentQuotaService(stateDirectory: state.directory, home: home, codexRoot: roots[1], codexAppServer: CodexAppServerQuotaReader(), executablePath: executablePath)
+            let quota = AgentQuotaService(stateDirectory: state.directory, home: home, codexRoot: dataRoots.codex, codexAppServer: CodexAppServerQuotaReader(), executablePath: executablePath)
             await service.attachQuota(quota)
             let launcher = SessionLauncher(cmux: cmux, home: home, mutations: mutations, sessions: { try await service.sessions() },
                                            sharedRoots: { allowedDirectories.load() }, rex: rexForConversations)
