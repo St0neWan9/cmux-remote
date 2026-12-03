@@ -29,6 +29,7 @@ final class ConversationTerminalMirrorModel {
     private(set) var error: String?
     private(set) var allowsInput: Bool
     private(set) var sendingCount = 0
+    private(set) var localEcho = GhosttyLocalEchoState()
 
     private var lastRemoteRevision: String?
     private var lastRuntimeEpoch: String?
@@ -38,10 +39,13 @@ final class ConversationTerminalMirrorModel {
     private var inputQueue: [QueuedInput] = []
     private var inputTask: Task<Void, Never>?
     private var fastFollowTicks = 0
+    private var lastSendCompletedUptimeNs: UInt64 = 0
 
     var terminalID: String { session.surfaceID ?? "" }
     var workspaceID: String { session.workspaceID ?? "" }
     var isSending: Bool { sendingCount > 0 }
+    var predictedText: String { localEcho.predictedText }
+    var pendingBackspaces: Int { localEcho.pendingBackspaces }
 
     init(session: SessionDescriptor, client: RemoteClient, theme: GhosttyTerminalTheme = .defaultTheme) {
         self.session = session
@@ -104,11 +108,20 @@ final class ConversationTerminalMirrorModel {
         inputTask = nil
         inputQueue.removeAll()
         sendingCount = 0
+        localEcho.clear()
     }
 
     /// Encodes a physical PC keyboard key press via `libghostty-vt` and queues it for delivery.
     func sendVirtualKey(_ key: GhosttyVirtualKey, modifiers: GhosttyKeyModifiers = []) {
         guard allowsInput, !terminalID.isEmpty else { return }
+        if key == .backspace && modifiers.isEmpty {
+            localEcho.predictBackspace(currentFrame: frame)
+        } else if modifiers.isEmpty || modifiers == .shift,
+                  let ch = modifiers.contains(.shift) ? (key.shiftedCharacter ?? key.unshiftedCharacter) : key.unshiftedCharacter {
+            localEcho.predictInsert(String(ch), currentFrame: frame)
+        } else {
+            localEcho.clear()
+        }
         let encoded: String?
         if let engine, let bytes = engine.encodeKey(key, modifiers: modifiers) {
             encoded = String(decoding: bytes, as: UTF8.self)
@@ -131,12 +144,22 @@ final class ConversationTerminalMirrorModel {
         }
         // Normalize newlines from IME to carriage return so terminals submit cleanly.
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-        enqueue(normalized, coalescible: normalized.count == 1 && normalized != "\r" && normalized != "\u{7f}")
+        let isPlainPrintable = modifiers.isEmpty
+            && !normalized.contains("\r")
+            && !normalized.contains("\u{7f}")
+            && !normalized.contains("\u{1b}")
+        if isPlainPrintable {
+            localEcho.predictInsert(normalized, currentFrame: frame)
+        } else {
+            localEcho.clear()
+        }
+        enqueue(normalized, coalescible: isPlainPrintable)
     }
 
     /// Encodes clipboard text respecting the terminal's bracketed-paste mode and queues it.
     func pasteText(_ text: String) {
         guard allowsInput, !terminalID.isEmpty, !text.isEmpty else { return }
+        localEcho.clear()
         if let engine, let encoded = engine.encodePaste(text), !encoded.isEmpty {
             enqueue(String(decoding: encoded, as: UTF8.self), coalescible: false)
         } else {
@@ -184,12 +207,16 @@ final class ConversationTerminalMirrorModel {
                 }
                 error = nil
                 fastFollowTicks = 4
+                let nowNs = DispatchTime.now().uptimeNanoseconds
+                lastSendCompletedUptimeNs = nowNs
+                localEcho.markInputDispatched(nowNs: nowNs)
             } catch {
                 if !Task.isCancelled {
                     self.error = ErrorPresentation().message(error)
                 }
                 // Stop draining queued keys if a write fails so subsequent keys do not land out of context.
                 inputQueue.removeAll()
+                localEcho.clear()
                 return
             }
         }
@@ -202,6 +229,19 @@ final class ConversationTerminalMirrorModel {
     @discardableResult
     private func fetchOnce() async -> Bool {
         guard !terminalID.isEmpty else { return false }
+        let fetchStartedNs = DispatchTime.now().uptimeNanoseconds
+        let changed = await fetchSnapshotBody()
+        let hasPending = !inputQueue.isEmpty || sendingCount > 0
+        localEcho.reconcile(
+            with: frame,
+            frameChanged: changed,
+            hasPendingInput: hasPending,
+            fetchedAfterLastSend: fetchStartedNs >= lastSendCompletedUptimeNs
+        )
+        return changed
+    }
+
+    private func fetchSnapshotBody() async -> Bool {
         do {
             if !useLegacyMirrorRoute {
                 do {

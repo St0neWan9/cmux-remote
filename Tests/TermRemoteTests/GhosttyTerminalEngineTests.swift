@@ -210,4 +210,32 @@ import TermRemoteGhostty
         #expect(mobile.cursorY == 3)
         #expect(mobile.cursorX == 7)
     }
+
+    @Test func localEchoPredictsTrimsConfirmedPrefixAndClearsAfterPostSendFrame() throws {
+        let engine = try GhosttyTerminalEngine(columns: 40, rows: 6)
+        let base = engine.loadSnapshot(columns: 40, rows: 6, vt: Data("\u{1b}[2J\u{1b}[H> ".utf8), fallbackText: "")
+        var echo = GhosttyLocalEchoState()
+
+        // Typing appears immediately at 0ms local latency; Backspace edits local text first.
+        echo.predictInsert("你好", currentFrame: base, nowNs: 1_000)
+        echo.predictInsert("世界!", currentFrame: base, nowNs: 2_000)
+        echo.predictBackspace(currentFrame: base, nowNs: 3_000)
+        #expect(echo.predictedText == "你好世界")
+        #expect(echo.pendingBackspaces == 0)
+
+        // Mid-burst remote frame echoing only "你好" trims confirmed prefix without duplicating text.
+        let mid = engine.loadSnapshot(columns: 40, rows: 6, vt: Data("\u{1b}[2J\u{1b}[H> 你好".utf8), fallbackText: "")
+        echo.reconcile(with: mid, frameChanged: true, hasPendingInput: true, fetchedAfterLastSend: false, nowNs: 4_000)
+        #expect(echo.predictedText == "世界")
+
+        // Stale pre-send frame does NOT clear remaining prediction.
+        echo.markInputDispatched(nowNs: 5_000)
+        echo.reconcile(with: mid, frameChanged: false, hasPendingInput: false, fetchedAfterLastSend: false, nowNs: 5_100)
+        #expect(echo.predictedText == "世界")
+
+        // Post-send authoritative frame clears local prediction cleanly.
+        let final = engine.loadSnapshot(columns: 40, rows: 6, vt: Data("\u{1b}[2J\u{1b}[H> 你好世界".utf8), fallbackText: "")
+        echo.reconcile(with: final, frameChanged: true, hasPendingInput: false, fetchedAfterLastSend: true, nowNs: 6_000)
+        #expect(echo.isEmpty)
+    }
 }

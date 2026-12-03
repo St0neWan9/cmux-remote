@@ -153,4 +153,34 @@ class TerminalVtEngineTest {
         assertEquals("\u001bOA", engine.encodeKey(TerminalVirtualKey.ARROW_UP))
         assertEquals("\u001b[200~hello\u001b[201~", engine.encodePaste("hello"))
     }
+
+    @Test
+    fun localEchoPredictsTrimsConfirmedPrefixAndClearsAfterPostSendFrame() {
+        val engine = TerminalVtEngine(columns = 40, rows = 6)
+        engine.feed("\u001b[2J\u001b[H> ".toByteArray(StandardCharsets.UTF_8))
+        val base = engine.snapshot()
+        val echo = TerminalLocalEchoState()
+
+        echo.predictInsert("你好", base, nowMs = 100L)
+        echo.predictInsert("世界!", base, nowMs = 120L)
+        echo.predictBackspace(base, nowMs = 140L)
+        assertEquals("你好世界", echo.predictedText)
+        assertEquals(0, echo.pendingBackspaces)
+
+        engine.reset(40, 6)
+        engine.feed("\u001b[2J\u001b[H> 你好".toByteArray(StandardCharsets.UTF_8))
+        val mid = engine.snapshot()
+        echo.reconcile(mid, frameChanged = true, hasPendingInput = true, fetchedAfterLastSend = false, nowMs = 200L)
+        assertEquals("世界", echo.predictedText)
+
+        echo.markInputDispatched(nowMs = 250L)
+        echo.reconcile(mid, frameChanged = false, hasPendingInput = false, fetchedAfterLastSend = false, nowMs = 260L)
+        assertEquals("世界", echo.predictedText)
+
+        engine.reset(40, 6)
+        engine.feed("\u001b[2J\u001b[H> 你好世界".toByteArray(StandardCharsets.UTF_8))
+        val finalFrame = engine.snapshot()
+        echo.reconcile(finalFrame, frameChanged = true, hasPendingInput = false, fetchedAfterLastSend = true, nowMs = 300L)
+        assertTrue(echo.isEmpty)
+    }
 }

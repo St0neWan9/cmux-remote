@@ -12,6 +12,8 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
     let fontSize: CGFloat
     let reflowMode: Bool
     var composingText: String = ""
+    var predictedText: String = ""
+    var pendingBackspaces: Int = 0
     var scrollToBottomTrigger: Int = 0
     @Binding var fitToWidth: Bool
     var onViewportColumnsChanged: ((Int) -> Void)?
@@ -55,7 +57,9 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
             revision: revision,
             fallbackBackground: fallbackBackground,
             fontSize: fontSize,
-            composingText: composingText
+            composingText: composingText,
+            predictedText: predictedText,
+            pendingBackspaces: pendingBackspaces
         )
         uiView.syncZoom(fitToWidth: fitToWidth, reflowMode: reflowMode, fontSize: fontSize, animated: false)
         if context.coordinator.lastScrollTrigger != scrollToBottomTrigger {

@@ -1,6 +1,8 @@
 package dev.trenta.termremote.terminal
 
+import android.os.SystemClock
 import android.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import dev.trenta.termremote.protocol.int
 import dev.trenta.termremote.protocol.string
 import kotlinx.coroutines.CoroutineScope
@@ -36,15 +38,19 @@ class TerminalMirrorController(
     private data class QueuedPayload(
         val text: String,
         val coalescible: Boolean,
+        val count: Int = 1,
     )
 
     private val engine = TerminalVtEngine(columns = 80, rows = 24, theme = initialTheme)
+    private val localEcho = TerminalLocalEchoState()
+    private val pendingInputs = AtomicInteger(0)
     private var lastSnapshot: CachedSnapshot? = null
     private var pollJob: Job? = null
     private var sendJob: Job? = null
     private var inputChannel: Channel<QueuedPayload>? = null
     private var activeFetcher: (suspend (sinceRevision: String?) -> JsonObject)? = null
     @Volatile private var fastFollowTicks = 0
+    @Volatile private var lastSendCompletedMs = 0L
 
     private val _state = MutableStateFlow(TerminalMirrorState(loading = false))
     val state: StateFlow<TerminalMirrorState> = _state.asStateFlow()
@@ -73,7 +79,11 @@ class TerminalMirrorController(
                         val next = channel.tryReceive().getOrNull() ?: break
                         val tail = pendingBatch.last()
                         if (next.coalescible && tail.coalescible && tail.text.length + next.text.length <= 256) {
-                            pendingBatch[pendingBatch.lastIndex] = QueuedPayload(tail.text + next.text, coalescible = true)
+                            pendingBatch[pendingBatch.lastIndex] = QueuedPayload(
+                                text = tail.text + next.text,
+                                coalescible = true,
+                                count = tail.count + next.count,
+                            )
                         } else {
                             pendingBatch.add(next)
                         }
@@ -81,22 +91,41 @@ class TerminalMirrorController(
 
                     _state.update { it.copy(sending = true) }
                     var failed = false
+                    var remainingBatchCount = pendingBatch.sumOf { it.count }
                     for (item in pendingBatch) {
                         try {
                             sendInput(item.text)
                             fastFollowTicks = 4
+                            val nowMs = nowElapsedMs()
+                            lastSendCompletedMs = nowMs
+                            synchronized(localEcho) { localEcho.markInputDispatched(nowMs) }
                         } catch (error: Exception) {
                             failed = true
+                            synchronized(localEcho) { localEcho.clear() }
                             _state.update {
                                 it.copy(
                                     sending = false,
+                                    predictedText = "",
+                                    pendingBackspaces = 0,
                                     error = error.message?.takeIf { m -> m.isNotBlank() } ?: "Terminal input failed.",
                                 )
                             }
                             break
+                        } finally {
+                            remainingBatchCount -= item.count
+                            pendingInputs.updateAndGet { maxOf(0, it - item.count) }
                         }
                     }
-                    if (failed) break
+                    if (failed) {
+                        if (remainingBatchCount > 0) {
+                            pendingInputs.updateAndGet { maxOf(0, it - remainingBatchCount) }
+                        }
+                        while (true) {
+                            val dropped = channel.tryReceive().getOrNull() ?: break
+                            pendingInputs.updateAndGet { maxOf(0, it - dropped.count) }
+                        }
+                        break
+                    }
 
                     val more = channel.tryReceive().getOrNull()
                     if (more != null) {
@@ -142,6 +171,8 @@ class TerminalMirrorController(
         inputChannel = null
         activeFetcher = null
         lastSnapshot = null
+        pendingInputs.set(0)
+        synchronized(localEcho) { localEcho.clear() }
         _state.value = TerminalMirrorState(loading = false)
     }
 
@@ -160,28 +191,73 @@ class TerminalMirrorController(
     }
 
     fun sendVirtualKey(key: TerminalVirtualKey, modifiers: TerminalModifiers) {
+        if (!_state.value.allowsInput) return
         val payload = engine.encodeKey(key, modifiers)
-        if (payload.isNotEmpty()) enqueue(payload, coalescible = false)
+        if (payload.isEmpty()) return
+        val isPlainPrintable = (modifiers.isEmpty || (modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.meta)) &&
+            payload.length == 1 && payload[0] >= ' ' && payload[0] != '\u007f'
+        synchronized(localEcho) {
+            when {
+                key == TerminalVirtualKey.BACKSPACE && modifiers.isEmpty ->
+                    localEcho.predictBackspace(_state.value.rawFrame)
+                isPlainPrintable ->
+                    localEcho.predictInsert(payload, _state.value.rawFrame)
+                else ->
+                    localEcho.clear()
+            }
+        }
+        publishLocalEcho()
+        enqueue(payload, coalescible = isPlainPrintable)
     }
 
     fun sendCommittedText(text: String, modifiers: TerminalModifiers) {
+        if (!_state.value.allowsInput || text.isEmpty()) return
         val payload = engine.encodeCommittedText(text, modifiers)
-        val coalescible = modifiers.isEmpty && payload.length == 1 && payload != "\r" && payload != "\u007f"
-        if (payload.isNotEmpty()) enqueue(payload, coalescible = coalescible)
+        if (payload.isEmpty()) return
+        val isPlainPrintable = modifiers.isEmpty &&
+            payload.none { it == '\r' || it == '\n' || it == '\u007f' || it == '\u001b' }
+        synchronized(localEcho) {
+            if (isPlainPrintable) {
+                localEcho.predictInsert(payload, _state.value.rawFrame)
+            } else {
+                localEcho.clear()
+            }
+        }
+        publishLocalEcho()
+        enqueue(payload, coalescible = isPlainPrintable)
     }
 
     fun pasteText(text: String) {
-        if (text.isEmpty()) return
+        if (!_state.value.allowsInput || text.isEmpty()) return
         val payload = engine.encodePaste(text)
-        if (payload.isNotEmpty()) enqueue(payload, coalescible = false)
+        if (payload.isNotEmpty()) {
+            synchronized(localEcho) { localEcho.clear() }
+            publishLocalEcho()
+            enqueue(payload, coalescible = false)
+        }
     }
 
     private fun enqueue(payload: String, coalescible: Boolean) {
         if (!_state.value.allowsInput) return
-        inputChannel?.trySend(QueuedPayload(payload, coalescible))
+        pendingInputs.incrementAndGet()
+        val sent = inputChannel?.trySend(QueuedPayload(payload, coalescible))
+        if (sent == null || sent.isFailure) {
+            pendingInputs.updateAndGet { maxOf(0, it - 1) }
+        }
     }
 
+    private fun publishLocalEcho() {
+        val (pred, bs) = synchronized(localEcho) { localEcho.predictedText to localEcho.pendingBackspaces }
+        _state.update {
+            if (it.predictedText == pred && it.pendingBackspaces == bs) it
+            else it.copy(predictedText = pred, pendingBackspaces = bs)
+        }
+    }
+
+    private fun nowElapsedMs(): Long = runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.currentTimeMillis() }
+
     private suspend fun pollOnce(fetchScreen: suspend (sinceRevision: String?) -> JsonObject): Boolean {
+        val fetchStartedMs = nowElapsedMs()
         return try {
             val previous = lastSnapshot
             val since = if (_state.value.rawFrame != null) previous?.revision?.takeIf { it.isNotEmpty() } else null
@@ -192,8 +268,21 @@ class TerminalMirrorController(
 
             // Unchanged fast-path response: Bridge omits VT bytes when revision matches `since`.
             if (previous != null && revision.isNotEmpty() && revision == previous.revision && _state.value.rawFrame != null) {
-                if (_state.value.loading || _state.value.error != null) {
-                    _state.update { it.copy(loading = false, error = null) }
+                val (pred, bs) = synchronized(localEcho) {
+                    localEcho.reconcile(
+                        frame = _state.value.rawFrame,
+                        frameChanged = false,
+                        hasPendingInput = pendingInputs.get() > 0,
+                        fetchedAfterLastSend = fetchStartedMs >= lastSendCompletedMs,
+                    )
+                    localEcho.predictedText to localEcho.pendingBackspaces
+                }
+                if (_state.value.loading || _state.value.error != null ||
+                    _state.value.predictedText != pred || _state.value.pendingBackspaces != bs
+                ) {
+                    _state.update {
+                        it.copy(loading = false, error = null, predictedText = pred, pendingBackspaces = bs)
+                    }
                 }
                 return false
             }
@@ -220,11 +309,32 @@ class TerminalMirrorController(
             )
             lastSnapshot = snap
 
-            if (changed || _state.value.rawFrame == null) {
-                val frame = withContext(Dispatchers.Default) { renderSnapshot(snap) }
-                _state.update { it.copy(rawFrame = frame, loading = false, error = null) }
-            } else if (_state.value.loading || _state.value.error != null) {
-                _state.update { it.copy(loading = false, error = null) }
+            val nextFrame = if (changed || _state.value.rawFrame == null) {
+                withContext(Dispatchers.Default) { renderSnapshot(snap) }
+            } else {
+                _state.value.rawFrame
+            }
+            val (pred, bs) = synchronized(localEcho) {
+                localEcho.reconcile(
+                    frame = nextFrame,
+                    frameChanged = changed,
+                    hasPendingInput = pendingInputs.get() > 0,
+                    fetchedAfterLastSend = fetchStartedMs >= lastSendCompletedMs,
+                )
+                localEcho.predictedText to localEcho.pendingBackspaces
+            }
+            if (changed || _state.value.rawFrame == null || _state.value.loading || _state.value.error != null ||
+                _state.value.predictedText != pred || _state.value.pendingBackspaces != bs
+            ) {
+                _state.update {
+                    it.copy(
+                        rawFrame = nextFrame,
+                        loading = false,
+                        error = null,
+                        predictedText = pred,
+                        pendingBackspaces = bs,
+                    )
+                }
             }
             changed
         } catch (error: Exception) {

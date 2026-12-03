@@ -8,6 +8,8 @@ final class GhosttyGridDrawView: UIView {
     private var fallbackBackground: GhosttyRGB = .defaultBackground
     private var currentFontSize: CGFloat = 14.0
     private var composingText: String = ""
+    private var predictedText: String = ""
+    private var pendingBackspaces: Int = 0
 
     private var regularFont: UIFont
     private var boldFont: UIFont
@@ -68,13 +70,18 @@ final class GhosttyGridDrawView: UIView {
         revision: Int,
         fallbackBackground: GhosttyRGB,
         fontSize: CGFloat,
-        composingText: String = ""
+        composingText: String = "",
+        predictedText: String = "",
+        pendingBackspaces: Int = 0
     ) {
         let bgChanged = self.fallbackBackground != fallbackBackground
         let fontChanged = abs(self.currentFontSize - fontSize) > 0.1
         let composingChanged = self.composingText != composingText
+        let echoChanged = self.predictedText != predictedText || self.pendingBackspaces != pendingBackspaces
         self.fallbackBackground = fallbackBackground
         self.composingText = composingText
+        self.predictedText = predictedText
+        self.pendingBackspaces = pendingBackspaces
         if fontChanged {
             self.currentFontSize = fontSize
             let m = Self.metrics(forFontSize: fontSize)
@@ -86,11 +93,11 @@ final class GhosttyGridDrawView: UIView {
             self.cellHeight = m.cellHeight
         }
         if let frame {
-            guard revision != renderedRevision || bgChanged || fontChanged || composingChanged else { return }
+            guard revision != renderedRevision || bgChanged || fontChanged || composingChanged || echoChanged else { return }
             renderedRevision = revision
             terminalFrame = frame
             setNeedsDisplay()
-        } else if bgChanged || fontChanged || composingChanged {
+        } else if bgChanged || fontChanged || composingChanged || echoChanged {
             setNeedsDisplay()
         }
     }
@@ -208,57 +215,95 @@ final class GhosttyGridDrawView: UIView {
             }
         }
 
-        // Pass 3: Draw terminal cursor.
-        if frame.cursorVisible, let cx = frame.cursorX, let cy = frame.cursorY,
+        let hasLocalEcho = !predictedText.isEmpty || pendingBackspaces > 0
+        let localEchoAnchor = hasLocalEcho ? GhosttyLocalEchoState.resolveCursorAnchor(in: frame) : nil
+
+        // Pass 3: Draw terminal cursor (suppressed at original cell when local echo relocates it).
+        if localEchoAnchor == nil, frame.cursorVisible, let cx = frame.cursorX, let cy = frame.cursorY,
            cy >= firstRow && cy <= lastRow {
             let cursorCols: CGFloat = frame.cursorWideTail ? 2 : 1
             let x = horizontalPadding + CGFloat(cx) * cellWidth
             let y = verticalPadding + CGFloat(cy) * cellHeight
             let w = cursorCols * cellWidth
             let cursorColor = Self.uiColor(frame.cursorColor ?? frame.defaultForeground)
-
-            switch frame.cursorShape {
-            case .block:
-                cursorColor.withAlphaComponent(0.72).setFill()
-                ctx.fill(CGRect(x: x, y: y, width: w, height: cellHeight))
-            case .blockHollow:
-                cursorColor.setStroke()
-                ctx.setLineWidth(1.2)
-                ctx.stroke(CGRect(x: x + 0.6, y: y + 0.6, width: w - 1.2, height: cellHeight - 1.2))
-            case .bar:
-                cursorColor.setFill()
-                ctx.fill(CGRect(x: x, y: y, width: 2.0, height: cellHeight))
-            case .underline:
-                cursorColor.setFill()
-                ctx.fill(CGRect(x: x, y: y + cellHeight - 2.0, width: w, height: 2.0))
-            }
+            drawCursor(ctx: ctx, shape: frame.cursorShape, color: cursorColor, x: x, y: y, width: w)
         }
 
-        // Pass 4: Draw inline IME pre-edit text directly at the terminal cursor (Ghostty/iTerm2 style).
-        if !composingText.isEmpty, let anchor = resolvePreeditAnchor(in: frame),
-           anchor.row >= firstRow && anchor.row <= lastRow {
-            drawComposingPreedit(ctx: ctx, frame: frame, text: composingText, col: anchor.col, row: anchor.row)
+        // Pass 4: Mosh-style instant local echo prediction (0ms keystroke feedback before remote confirmation).
+        var preeditOriginX: CGFloat?
+        var preeditOriginRow: Int?
+        if let anchor = localEchoAnchor, anchor.row >= firstRow && anchor.row <= lastRow {
+            let promptFloor = anchor.col >= 2 ? 2 : 0
+            let effectiveCol = max(promptFloor, anchor.col - pendingBackspaces)
+            let startX = horizontalPadding + CGFloat(effectiveCol) * cellWidth
+            let y = verticalPadding + CGFloat(anchor.row) * cellHeight
+            let maxRightX = max(startX + cellWidth, bounds.width - horizontalPadding)
+
+            // Clear erased cells and any old remote cursor / faint placeholder text to the right of startX.
+            defaultBg.setFill()
+            ctx.fill(CGRect(x: startX, y: y, width: max(cellWidth, maxRightX - startX), height: cellHeight))
+
+            var cursorX = startX
+            if !predictedText.isEmpty {
+                let fgRGB = frame.defaultForeground.adjustedForContrast(against: frame.defaultBackground, minimumRatio: 4.5)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: regularFont,
+                    .foregroundColor: Self.uiColor(fgRGB)
+                ]
+                let availWidth = max(cellWidth, maxRightX - startX - cellWidth)
+                var visibleText = predictedText
+                while (visibleText as NSString).size(withAttributes: attrs).width > availWidth && visibleText.count > 1 {
+                    visibleText.removeFirst()
+                }
+                let nsText = visibleText as NSString
+                nsText.draw(at: CGPoint(x: startX, y: y), withAttributes: attrs)
+                cursorX = min(maxRightX - cellWidth, startX + ceil(nsText.size(withAttributes: attrs).width))
+            }
+
+            let cursorColor = Self.uiColor(frame.cursorColor ?? frame.defaultForeground)
+            drawCursor(ctx: ctx, shape: frame.cursorShape, color: cursorColor, x: cursorX, y: y, width: cellWidth)
+            preeditOriginX = cursorX
+            preeditOriginRow = anchor.row
+        }
+
+        // Pass 5: Draw inline IME pre-edit text directly at the active terminal cursor (after any predicted text).
+        if !composingText.isEmpty {
+            if let px = preeditOriginX, let pRow = preeditOriginRow {
+                drawComposingPreedit(ctx: ctx, frame: frame, text: composingText, startX: px, row: pRow)
+            } else if let anchor = resolvePreeditAnchor(in: frame), anchor.row >= firstRow && anchor.row <= lastRow {
+                let startX = horizontalPadding + CGFloat(anchor.col) * cellWidth
+                drawComposingPreedit(ctx: ctx, frame: frame, text: composingText, startX: startX, row: anchor.row)
+            }
+        }
+    }
+
+    private func drawCursor(ctx: CGContext, shape: GhosttyCursorShape, color: UIColor, x: CGFloat, y: CGFloat, width: CGFloat) {
+        switch shape {
+        case .block:
+            color.withAlphaComponent(0.72).setFill()
+            ctx.fill(CGRect(x: x, y: y, width: width, height: cellHeight))
+        case .blockHollow:
+            color.setStroke()
+            ctx.setLineWidth(1.2)
+            ctx.stroke(CGRect(x: x + 0.6, y: y + 0.6, width: width - 1.2, height: cellHeight - 1.2))
+        case .bar:
+            color.setFill()
+            ctx.fill(CGRect(x: x, y: y, width: 2.0, height: cellHeight))
+        case .underline:
+            color.setFill()
+            ctx.fill(CGRect(x: x, y: y + cellHeight - 2.0, width: width, height: 2.0))
         }
     }
 
     private func resolvePreeditAnchor(in frame: GhosttyTerminalFrame) -> (col: Int, row: Int)? {
+        if let anchor = GhosttyLocalEchoState.resolveCursorAnchor(in: frame) {
+            return anchor
+        }
         guard !frame.grid.isEmpty else { return nil }
-        if frame.cursorVisible, let cx = frame.cursorX, let cy = frame.cursorY,
-           cy >= 0, cy < frame.grid.count {
-            return (max(0, cx), cy)
-        }
-        // Ink/React TUIs (Claude Code / Antigravity) often hide the hardware cursor and draw an inverse cell.
-        let lowerBound = max(0, frame.grid.count - 12)
-        for rowIdx in stride(from: frame.grid.count - 1, through: lowerBound, by: -1) {
-            let row = frame.grid[rowIdx]
-            if let colIdx = row.firstIndex(where: { $0.isInverse && $0.width > 0 }) {
-                return (colIdx, rowIdx)
-            }
-        }
         return (0, frame.grid.count - 1)
     }
 
-    private func drawComposingPreedit(ctx: CGContext, frame: GhosttyTerminalFrame, text: String, col: Int, row: Int) {
+    private func drawComposingPreedit(ctx: CGContext, frame: GhosttyTerminalFrame, text: String, startX: CGFloat, row: Int) {
         let nsText = text as NSString
         let fgRGB = frame.defaultForeground.adjustedForContrast(against: frame.defaultBackground, minimumRatio: 4.5)
         let fgColor = Self.uiColor(fgRGB)
@@ -277,7 +322,7 @@ final class GhosttyGridDrawView: UIView {
         let padX: CGFloat = 3.0
         let boxWidth = max(cellWidth, ceil(measured.width) + padX * 2)
         let maxX = max(Self.horizontalPadding, bounds.width - Self.horizontalPadding - boxWidth)
-        let x = min(maxX, Self.horizontalPadding + CGFloat(col) * cellWidth)
+        let x = min(maxX, startX)
         let y = Self.verticalPadding + CGFloat(row) * cellHeight
         let boxRect = CGRect(x: x, y: y, width: boxWidth, height: cellHeight)
 

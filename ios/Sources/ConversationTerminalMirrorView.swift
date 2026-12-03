@@ -152,6 +152,8 @@ struct ConversationTerminalMirrorView: View {
                 fontSize: CGFloat(themeStore.fontSize),
                 reflowMode: themeStore.reflowEnabled,
                 composingText: composingText,
+                predictedText: model.predictedText,
+                pendingBackspaces: model.pendingBackspaces,
                 scrollToBottomTrigger: scrollToBottomTrigger,
                 fitToWidth: $fitToWidth,
                 onViewportColumnsChanged: { cols in

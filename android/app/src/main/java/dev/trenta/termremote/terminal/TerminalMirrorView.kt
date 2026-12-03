@@ -75,6 +75,8 @@ data class TerminalMirrorState(
     val sending: Boolean = false,
     val error: String? = null,
     val allowsInput: Boolean = true,
+    val predictedText: String = "",
+    val pendingBackspaces: Int = 0,
 )
 
 /**
@@ -176,6 +178,8 @@ fun ConversationTerminalMirrorView(
                 reflowMode = settings.reflowEnabled,
                 fitToWidth = fitToWidth,
                 composingText = composingText,
+                predictedText = state.predictedText,
+                pendingBackspaces = state.pendingBackspaces,
                 scrollToBottomTrigger = scrollToBottomTrigger,
                 onViewportColumnsChanged = { cols ->
                     if (cols != viewportColumns) viewportColumns = cols

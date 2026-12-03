@@ -49,6 +49,8 @@ fun TerminalMirrorCanvas(
     reflowMode: Boolean,
     fitToWidth: Boolean,
     composingText: String = "",
+    predictedText: String = "",
+    pendingBackspaces: Int = 0,
     scrollToBottomTrigger: Int = 0,
     onViewportColumnsChanged: (Int) -> Unit,
     onTap: () -> Unit,
@@ -188,7 +190,10 @@ fun TerminalMirrorCanvas(
                     }
                 }
 
-                if (frame.cursorVisible && frame.cursorX in 0 until cols && frame.cursorY in 0 until rows) {
+                val hasLocalEcho = predictedText.isNotEmpty() || pendingBackspaces > 0
+                val localEchoAnchor = if (hasLocalEcho) TerminalLocalEchoState.resolveCursorAnchor(frame) else null
+
+                if (localEchoAnchor == null && frame.cursorVisible && frame.cursorX in 0 until cols && frame.cursorY in 0 until rows) {
                     drawRect(
                         color = frame.cursorColor.toColor(0.55f),
                         topLeft = Offset(padX + frame.cursorX * cellW, frame.cursorY * cellH),
@@ -254,10 +259,64 @@ fun TerminalMirrorCanvas(
                         }
                     }
 
-                    // Pass 3: Draw inline IME pre-edit text directly at the terminal cursor (Ghostty/iTerm2 style).
+                    // Pass 3: Mosh-style instant local echo prediction (0ms feedback before remote confirmation).
+                    var preeditOriginX: Float? = null
+                    var preeditOriginRow: Int? = null
+                    if (localEchoAnchor != null) {
+                        val promptFloor = if (localEchoAnchor.first >= 2) 2 else 0
+                        val effectiveCol = max(promptFloor, localEchoAnchor.first - pendingBackspaces)
+                        val startX = padX + effectiveCol * cellW
+                        val rowY = localEchoAnchor.second * cellH
+                        val maxRightX = max(startX + cellW, size.width - padX)
+
+                        // Clear erased cells, old inverse cursor, and any faint placeholder text to the right.
+                        drawRect(
+                            color = defaultBg.toColor(),
+                            topLeft = Offset(startX, rowY),
+                            size = Size(max(cellW, maxRightX - startX), cellH),
+                        )
+
+                        var cursorX = startX
+                        if (predictedText.isNotEmpty()) {
+                            val paint = paints.select(bold = false, italic = false)
+                            val fgColor = frame.defaultFg.adjustedForContrast(defaultBg, minimumRatio = 4.5)
+                            paint.color = fgColor.toArgb(255)
+                            val availW = max(cellW, maxRightX - startX - cellW)
+                            var visible = predictedText
+                            while (paint.measureText(visible) > availW && visible.length > 1) {
+                                visible = visible.substring(1)
+                            }
+                            native.drawText(visible, startX, rowY + baseline, paint)
+                            cursorX = min(maxRightX - cellW, startX + paint.measureText(visible))
+                        }
+
+                        drawRect(
+                            color = frame.cursorColor.toColor(0.65f),
+                            topLeft = Offset(cursorX, rowY),
+                            size = Size(cellW, cellH),
+                        )
+                        preeditOriginX = cursorX
+                        preeditOriginRow = localEchoAnchor.second
+                    }
+
+                    // Pass 4: Draw inline IME pre-edit text directly at the active cursor (after any predicted text).
                     if (composingText.isNotEmpty()) {
-                        val anchor = resolvePreeditAnchor(frame)
-                        if (anchor != null) {
+                        val anchorX: Float
+                        val anchorRow: Int
+                        if (preeditOriginX != null && preeditOriginRow != null) {
+                            anchorX = preeditOriginX
+                            anchorRow = preeditOriginRow
+                        } else {
+                            val fallback = resolvePreeditAnchor(frame)
+                            if (fallback != null) {
+                                anchorX = padX + fallback.first * cellW
+                                anchorRow = fallback.second
+                            } else {
+                                anchorX = -1f
+                                anchorRow = -1
+                            }
+                        }
+                        if (anchorRow >= 0) {
                             val paint = paints.select(bold = false, italic = false)
                             val fgColor = frame.defaultFg.adjustedForContrast(defaultBg, minimumRatio = 4.5)
                             paint.color = fgColor.toArgb(255)
@@ -265,8 +324,8 @@ fun TerminalMirrorCanvas(
                             val innerPad = max(4f, cellW * 0.35f)
                             val boxW = max(cellW, textWidth + innerPad * 2f)
                             val maxX = max(padX, size.width - padX - boxW)
-                            val boxX = min(maxX, padX + anchor.first * cellW)
-                            val boxY = anchor.second * cellH
+                            val boxX = min(maxX, anchorX)
+                            val boxY = anchorRow * cellH
                             val isDarkBg = defaultBg.relativeLuminance < 0.35
                             val pillBg = if (isDarkBg) Color(0xF03A5A99) else Color(0xF5DBEAFE)
                             val underlineBg = if (isDarkBg) Color(0xFF8BB4FF) else Color(0xFF2563EB)
@@ -292,23 +351,8 @@ fun TerminalMirrorCanvas(
 }
 
 private fun resolvePreeditAnchor(frame: TerminalFrame): Pair<Int, Int>? {
+    TerminalLocalEchoState.resolveCursorAnchor(frame)?.let { return it }
     if (frame.rows <= 0 || frame.columns <= 0) return null
-    if (frame.cursorVisible && frame.cursorY in 0 until frame.rows && frame.cursorX in 0 until frame.columns) {
-        return frame.cursorX to frame.cursorY
-    }
-    // Ink/React TUIs (Claude Code / Antigravity) often hide the hardware cursor and draw an inverse cell.
-    val lowerBound = max(0, frame.rows - 12)
-    for (r in (frame.rows - 1) downTo lowerBound) {
-        val rowOffset = r * frame.columns
-        for (c in 0 until frame.columns) {
-            val idx = rowOffset + c
-            if (idx >= frame.cells.size) break
-            val cell = frame.cells[idx]
-            if (cell.isInverse && cell.width > 0) {
-                return c to r
-            }
-        }
-    }
     return 0 to (frame.rows - 1)
 }
 
