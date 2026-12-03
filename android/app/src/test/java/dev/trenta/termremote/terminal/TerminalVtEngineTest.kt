@@ -46,6 +46,13 @@ class TerminalVtEngineTest {
             "Adapted contrast should be >= 4.2, got ${adapted.contrastRatio(lightBg)}",
             adapted.contrastRatio(lightBg) >= 4.2,
         )
+
+        // Antigravity's 48;5;236 (#303030) dark inline-code highlight lifts to a soft light chip on Paper Light
+        val darkChipBg = TerminalRgb(0x303030)
+        val adaptedChipBg = darkChipBg.adaptedBackground(lightBg)
+        assertTrue("Expected soft light chip bg, got lum=${adaptedChipBg.relativeLuminance}", adaptedChipBg.relativeLuminance > 0.70)
+        assertNotEquals(lightBg, adaptedChipBg)
+        assertEquals(darkChipBg, darkChipBg.adaptedBackground(TerminalTheme.ghosttyDark.background))
     }
 
     @Test

@@ -130,7 +130,7 @@ final class GhosttyGridDrawView: UIView {
                 if cell.isInverse {
                     effectiveBg = cell.foreground
                 } else if cell.hasExplicitBackground && cell.background != frame.defaultBackground {
-                    effectiveBg = cell.background
+                    effectiveBg = cell.background.adaptedBackground(forTerminalBackground: frame.defaultBackground)
                 } else {
                     effectiveBg = nil
                 }
@@ -157,7 +157,7 @@ final class GhosttyGridDrawView: UIView {
                 if cell.isInverse {
                     effectiveBgRGB = cell.foreground
                 } else if cell.hasExplicitBackground {
-                    effectiveBgRGB = cell.background
+                    effectiveBgRGB = cell.background.adaptedBackground(forTerminalBackground: frame.defaultBackground)
                 } else {
                     effectiveBgRGB = frame.defaultBackground
                 }

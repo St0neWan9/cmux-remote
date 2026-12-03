@@ -73,6 +73,43 @@ data class TerminalRgb(val r: Int, val g: Int, val b: Int) {
         return best
     }
 
+    /**
+     * Adapts an explicit highlight background (e.g., Antigravity's dark-mode `48;5;236` `#303030`
+     * inline-code chip or dark diff tint) so it renders with desktop-accurate subtlety on light
+     * themes instead of heavy charcoal blocks.
+     */
+    fun adaptedBackground(forTerminalBackground: TerminalRgb): TerminalRgb {
+        val rf = r / 255.0
+        val gf = g / 255.0
+        val bf = b / 255.0
+        val maxC = max(rf, max(gf, bf))
+        val minC = min(rf, min(gf, bf))
+        val delta = maxC - minC
+        val l = (maxC + minC) / 2.0
+        val s = if (delta == 0.0) 0.0 else delta / (1.0 - abs(2.0 * l - 1.0))
+        val h = when {
+            delta == 0.0 -> 0.0
+            maxC == rf -> ((gf - bf) / delta).mod(6.0) / 6.0
+            maxC == gf -> (((bf - rf) / delta) + 2.0) / 6.0
+            else -> (((rf - gf) / delta) + 4.0) / 6.0
+        }
+
+        val themeIsLight = forTerminalBackground.relativeLuminance >= 0.45
+        if (themeIsLight && relativeLuminance < 0.25) {
+            if (s < 0.22) {
+                val amount = (0.07 + l * 0.14).coerceIn(0.07, 0.13)
+                return forTerminalBackground.blended(TerminalRgb(0x000000), amount)
+            }
+            val liftedL = (0.93 - l * 0.22).coerceIn(0.85, 0.93)
+            val softenedS = min(s, 0.52)
+            return fromHsl(h, softenedS, liftedL)
+        }
+        if (!themeIsLight && relativeLuminance > 0.65 && s < 0.18) {
+            return forTerminalBackground.blended(TerminalRgb(0xFFFFFF), 0.10)
+        }
+        return this
+    }
+
     fun blended(toward: TerminalRgb, amount: Double): TerminalRgb {
         val t = amount.coerceIn(0.0, 1.0)
         return TerminalRgb(

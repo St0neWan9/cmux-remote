@@ -141,5 +141,36 @@ import TermRemoteGhostty
         #expect(claudeMobile.grid[0].count == 42)
         #expect(claudeMobile.grid.last?.first?.text == "╰")
         #expect(claudeMobile.grid.last?.last?.text == "╯")
+
+        // Ultra-wide 327-col Antigravity status bar with cursor parked at the end compacts onto 1 single line.
+        let wideStatus = "\u{1b}[2J\u{1b}[H? for shortcuts" + String(repeating: " ", count: 280) + "auto · Gemini 4 Neon · high"
+        let wideStatusFrame = engine.loadSnapshot(columns: 327, rows: 8, vt: Data(wideStatus.utf8), fallbackText: "")
+        let mobileStatus = GhosttyMobileReflow().reflow(wideStatusFrame, targetColumns: 42)
+        #expect(mobileStatus.rows == 1)
+        #expect(mobileStatus.plainText.contains("? for short"))
+        #expect(mobileStatus.plainText.contains("auto · Gemini 4 Neon · high"))
+    }
+
+    @Test func adaptsDarkInlineCodeBackgroundsForLightThemes() {
+        let paperBg = GhosttyTerminalTheme.paperLight.background
+        // Antigravity's 48;5;236 (#303030) inline code chip on Paper Light becomes a soft light highlight, not charcoal.
+        let codeChipBg = GhosttyRGB(hex: 0x303030)
+        let adaptedChip = codeChipBg.adaptedBackground(forTerminalBackground: paperBg)
+        #expect(adaptedChip.relativeLuminance > 0.70)
+        #expect(adaptedChip != paperBg)
+
+        // Foreground inside the adapted chip automatically achieves readable dark ink contrast.
+        let adaptedFg = GhosttyRGB(hex: 0xE8EAED).adjustedForContrast(against: adaptedChip, minimumRatio: 4.2)
+        #expect(adaptedFg.contrastRatio(against: adaptedChip) >= 4.2)
+
+        // Dark green diff tint lifts into a soft light pastel on Paper Light.
+        let darkDiffGreen = GhosttyRGB(hex: 0x1B3B2B)
+        let lightDiffGreen = darkDiffGreen.adaptedBackground(forTerminalBackground: paperBg)
+        #expect(lightDiffGreen.relativeLuminance > 0.65)
+        #expect(lightDiffGreen.g > lightDiffGreen.r)
+
+        // On dark themes, 48;5;236 stays its native subtle dark surface.
+        let darkBg = GhosttyTerminalTheme.ghosttyDark.background
+        #expect(codeChipBg.adaptedBackground(forTerminalBackground: darkBg) == codeChipBg)
     }
 }

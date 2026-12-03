@@ -10,9 +10,9 @@ In-conversation live terminal mirror with selectable dark/light themes, mobile-a
 
 ## Mobile TUI Reflow & Themes
 
-- Defaulted mobile terminal reading size to crisp `14 pt` (adjustable `12 / 14 / 16 / 18 pt`) with mobile viewport reflow that resizes Claude Code rounded boxes (`╭───╮` / `╰───╯`) and Antigravity dividers and split status bars cleanly, plus one-tap switch back to the raw desktop grid.
-- Added 8 curated themes (4 dark: Ghostty Dark, Tokyo Night, Catppuccin Mocha, Dracula; 4 light: Paper Light, Catppuccin Latte, GitHub Light, Solarized Light) with WCAG contrast adaptation for hardcoded TrueColor TUI text.
-- Matched the header, status bar icons, dock, and virtual keyboards to the active terminal theme, with a 3.5s auto-hiding header and top reveal handle for full-screen TUI visibility.
+- Defaulted mobile terminal reading size to crisp `14 pt` (adjustable `12 / 14 / 16 / 18 pt`) with mobile viewport reflow that resizes Claude Code rounded boxes (`╭───╮` / `╰───╯`) and Antigravity dividers cleanly, keeps split bottom status bars on one compact line, and offers one-tap switching back to the raw desktop grid.
+- Added a swatch-preview style bottom sheet with 8 curated themes (4 dark: Ghostty Dark, Tokyo Night, Catppuccin Mocha, Dracula; 4 light: Paper Light, Catppuccin Latte, GitHub Light, Solarized Light), WCAG foreground contrast adaptation, and automatic light-theme highlight background adaptation for Antigravity inline code and diff tints.
+- Matched the header, status bar icons, dock, and virtual keyboards to the active terminal theme, with a 3.5s auto-hiding header, stable scroll-up reading without snapping back to bottom, and compact landscape PC keyboard sizing.
 
 ## Install
 

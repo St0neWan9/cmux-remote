@@ -160,8 +160,13 @@ fun TerminalMirrorCanvas(
                         if (idx >= frame.cells.size) break
                         val cell = frame.cells[idx]
                         if (!cell.isDefaultBg || cell.isInverse) {
+                            val drawBg = if (cell.isInverse) {
+                                cell.bg
+                            } else {
+                                cell.bg.adaptedBackground(defaultBg)
+                            }
                             drawRect(
-                                color = cell.bg.toColor(),
+                                color = drawBg.toColor(),
                                 topLeft = Offset(padX + c * cellW, rowTop),
                                 size = Size(cellW + 0.5f, cellH + 0.5f),
                             )
@@ -193,7 +198,11 @@ fun TerminalMirrorCanvas(
                             val x = padX + c * cellW
                             val spanW = cellW * max(1, cell.width)
 
-                            val effectiveBg = if (!cell.isDefaultBg || cell.isInverse) cell.bg else defaultBg
+                            val effectiveBg = when {
+                                cell.isInverse -> cell.bg
+                                !cell.isDefaultBg -> cell.bg.adaptedBackground(defaultBg)
+                                else -> defaultBg
+                            }
                             val minRatio = when {
                                 isBoxDrawingGlyph(cell.text) -> 1.8
                                 cell.isFaint -> 2.6

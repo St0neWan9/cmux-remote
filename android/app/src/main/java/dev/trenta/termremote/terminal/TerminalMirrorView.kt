@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.WrapText
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Keyboard
@@ -41,8 +40,6 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -407,98 +404,22 @@ private fun MirrorControlDock(
                 )
             }
 
-            // Theme, Font Size & Layout Menu
-            Box {
-                var menuOpen by remember { mutableStateOf(false) }
-                DockIconButton(
-                    icon = Icons.Rounded.Palette,
-                    contentDescription = stringResource(R.string.mirror_theme),
+            // Theme, Font Size & Layout Bottom Sheet
+            var styleSheetOpen by remember { mutableStateOf(false) }
+            DockIconButton(
+                icon = Icons.Rounded.Palette,
+                contentDescription = stringResource(R.string.mirror_theme),
+                palette = palette,
+                tag = "mirror.theme",
+                onClick = { styleSheetOpen = true },
+            )
+            if (styleSheetOpen) {
+                TerminalStyleSheet(
+                    settings = settings,
                     palette = palette,
-                    tag = "mirror.theme",
-                    onClick = { menuOpen = true },
+                    onSettingsChange = onSettingsChange,
+                    onDismiss = { styleSheetOpen = false },
                 )
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    // Font sizes
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.mirror_font_size_section),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.Gray,
-                            )
-                        },
-                        enabled = false,
-                        onClick = {},
-                    )
-                    for (size in TerminalMirrorSettings.fontSizePresets) {
-                        DropdownMenuItem(
-                            text = { Text("$size pt") },
-                            trailingIcon = if (settings.fontSizeSp == size) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            onClick = {
-                                menuOpen = false
-                                onSettingsChange(settings.copy(fontSizeSp = size))
-                            },
-                        )
-                    }
-                    HorizontalDivider()
-                    // Dark themes
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.mirror_theme_dark_section),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.Gray,
-                            )
-                        },
-                        enabled = false,
-                        onClick = {},
-                    )
-                    for (preset in TerminalTheme.darkPresets) {
-                        DropdownMenuItem(
-                            text = { Text(preset.displayName) },
-                            trailingIcon = if (settings.theme.id == preset.id) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            onClick = {
-                                menuOpen = false
-                                onSettingsChange(settings.copy(theme = preset))
-                            },
-                        )
-                    }
-                    HorizontalDivider()
-                    // Light themes
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(R.string.mirror_theme_light_section),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.Gray,
-                            )
-                        },
-                        enabled = false,
-                        onClick = {},
-                    )
-                    for (preset in TerminalTheme.lightPresets) {
-                        DropdownMenuItem(
-                            text = { Text(preset.displayName) },
-                            trailingIcon = if (settings.theme.id == preset.id) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            onClick = {
-                                menuOpen = false
-                                onSettingsChange(settings.copy(theme = preset))
-                            },
-                        )
-                    }
-                }
             }
 
             DockIconButton(

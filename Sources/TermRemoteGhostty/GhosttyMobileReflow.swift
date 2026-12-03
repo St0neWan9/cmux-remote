@@ -68,27 +68,64 @@ public struct GhosttyMobileReflow: Sendable {
             // 3. Claude Code framed interior lines (`│ ... │`) — strip trailing padded right border so wrapping stays clean.
             let prepared = stripTrailingBoxPipeIfNeeded(trimmed, sourceColumns: frame.columns, targetColumns: targetCols, cursorCol: cursorCol)
 
-            // 4. Split left/right status bar (e.g., `esc to cancel        auto · Gemini 4 Neon · high`).
-            if cursorCol == nil, let split = splitStatusSegments(prepared, defaultBg: frame.defaultBackground) {
+            // 4. Split left/right status bar (e.g., `? for shortcuts        auto · Gemini 4 Neon · high`).
+            // Always keep split status bars on ONE clean line: shrink gap down to 1 space, and if still
+            // slightly over `targetCols`, ellipsize the left hint so the right model/mode status stays intact.
+            if let split = splitStatusSegments(prepared, defaultBg: frame.defaultBackground) {
                 let leftWidth = visualWidth(split.left)
                 let rightWidth = visualWidth(split.right)
-                if leftWidth + rightWidth + 2 <= targetCols {
+                let cursorInRight: Int? = {
+                    guard let cursorCol, cursorCol >= split.rightStart else { return nil }
+                    return cursorCol - split.rightStart
+                }()
+                let cursorInLeft: Int? = {
+                    guard let cursorCol, cursorCol < split.rightStart else { return nil }
+                    return min(cursorCol, max(0, split.left.count - 1))
+                }()
+                if leftWidth + rightWidth + 1 <= targetCols {
                     var combined = split.left
                     let gap = targetCols - leftWidth - rightWidth
                     combined.append(contentsOf: repeatElement(blankCell(frame), count: gap))
                     combined.append(contentsOf: split.right)
+                    if let cursorInRight {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = min(targetCols - 1, leftWidth + gap + cursorInRight)
+                    } else if let cursorInLeft {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = min(targetCols - 1, cursorInLeft)
+                    }
+                    outputRows.append(combined)
+                } else if rightWidth + 4 <= targetCols {
+                    let leftBudget = targetCols - rightWidth - 1
+                    let fittedLeft = ellipsized(split.left, maxWidth: leftBudget)
+                    let fittedLeftWidth = visualWidth(fittedLeft)
+                    let gap = max(1, targetCols - fittedLeftWidth - rightWidth)
+                    var combined = fittedLeft
+                    combined.append(contentsOf: repeatElement(blankCell(frame), count: gap))
+                    combined.append(contentsOf: split.right)
+                    if let cursorInRight {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = min(targetCols - 1, fittedLeftWidth + gap + cursorInRight)
+                    } else if let cursorInLeft {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = min(max(0, fittedLeftWidth - 1), cursorInLeft)
+                    }
                     outputRows.append(combined)
                 } else {
-                    appendWrapped(split.left, targetCols: targetCols, cursorCol: nil, into: &outputRows, mappedX: &mappedCursorX, mappedY: &mappedCursorY)
-                    if rightWidth <= targetCols {
-                        var rightLine: [GhosttyTerminalCell] = []
-                        let lead = targetCols - rightWidth
-                        if lead > 0 { rightLine.append(contentsOf: repeatElement(blankCell(frame), count: lead)) }
-                        rightLine.append(contentsOf: split.right)
-                        outputRows.append(rightLine)
-                    } else {
-                        appendWrapped(split.right, targetCols: targetCols, cursorCol: nil, into: &outputRows, mappedX: &mappedCursorX, mappedY: &mappedCursorY)
+                    let fittedRight = rightWidth <= targetCols ? split.right : ellipsized(split.right, maxWidth: targetCols)
+                    let fittedRightWidth = visualWidth(fittedRight)
+                    let lead = max(0, targetCols - fittedRightWidth)
+                    var line: [GhosttyTerminalCell] = []
+                    if lead > 0 { line.append(contentsOf: repeatElement(blankCell(frame), count: lead)) }
+                    line.append(contentsOf: fittedRight)
+                    if let cursorInRight {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = min(targetCols - 1, lead + cursorInRight)
+                    } else if cursorInLeft != nil {
+                        mappedCursorY = outputRows.count
+                        mappedCursorX = 0
                     }
+                    outputRows.append(line)
                 }
                 continue
             }
@@ -248,7 +285,7 @@ public struct GhosttyMobileReflow: Sendable {
     private func splitStatusSegments(
         _ cells: [GhosttyTerminalCell],
         defaultBg: GhosttyRGB
-    ) -> (left: [GhosttyTerminalCell], right: [GhosttyTerminalCell])? {
+    ) -> (left: [GhosttyTerminalCell], right: [GhosttyTerminalCell], rightStart: Int)? {
         var bestStart = -1
         var bestLen = 0
         var runStart = -1
@@ -272,14 +309,63 @@ public struct GhosttyMobileReflow: Sendable {
 
         // Require a clear layout gap (>= 6 blank columns) separating two non-empty segments.
         guard bestStart > 0, bestLen >= 6, bestStart + bestLen < cells.count else { return nil }
+        let rightStart = bestStart + bestLen
         let left = Array(cells[0..<bestStart])
-        let right = Array(cells[(bestStart + bestLen)...])
+        let right = Array(cells[rightStart...])
         guard rowHasVisibleContent(left), rowHasVisibleContent(right) else { return nil }
-        return (left, right)
+        return (left, right, rightStart)
     }
 
     private func visualWidth(_ cells: [GhosttyTerminalCell]) -> Int {
         cells.reduce(0) { $0 + Int($1.width) }
+    }
+
+    /// Truncates a cell run to fit within `maxWidth` columns, appending a styled `…` cell.
+    private func ellipsized(_ cells: [GhosttyTerminalCell], maxWidth: Int) -> [GhosttyTerminalCell] {
+        guard maxWidth > 0 else { return [] }
+        if visualWidth(cells) <= maxWidth { return cells }
+        let keepLimit = max(0, maxWidth - 1)
+        var result: [GhosttyTerminalCell] = []
+        var used = 0
+        var lastVisible: GhosttyTerminalCell?
+        var i = 0
+        while i < cells.count {
+            let c = cells[i]
+            if c.width == 0 {
+                i += 1
+                continue
+            }
+            let w = Int(c.width)
+            if used + w > keepLimit { break }
+            result.append(c)
+            lastVisible = c
+            if w == 2, i + 1 < cells.count, cells[i + 1].width == 0 {
+                result.append(cells[i + 1])
+                i += 2
+            } else {
+                i += 1
+            }
+            used += w
+        }
+        if let template = lastVisible ?? cells.first(where: { $0.width > 0 }) {
+            result.append(GhosttyTerminalCell(
+                text: "…",
+                width: 1,
+                foreground: template.foreground,
+                background: template.background,
+                hasExplicitBackground: template.hasExplicitBackground,
+                underlineColor: template.underlineColor,
+                isBold: template.isBold,
+                isItalic: template.isItalic,
+                isFaint: template.isFaint,
+                isInverse: template.isInverse,
+                isInvisible: template.isInvisible,
+                isStrikethrough: template.isStrikethrough,
+                isOverline: template.isOverline,
+                underlineStyle: template.underlineStyle
+            ))
+        }
+        return result
     }
 
     private func isEmptyChar(_ text: String) -> Bool {

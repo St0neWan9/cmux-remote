@@ -88,13 +88,13 @@ class TerminalMobileReflow {
                 content = stripFarRightBoxBorder(content)
             }
 
-            // 3. Split left/right status bar (wide internal gap >= 6 blanks)
+            // 3. Split left/right status bar (wide internal gap >= 6 blanks): always keep on 1 single line.
             val split = splitStatusBar(content, cursorCol)
             if (split != null) {
                 val (left, right, rightOriginStart) = split
                 val leftLen = left.size
                 val rightLen = right.size
-                if (leftLen + 2 + rightLen <= targetCols) {
+                if (leftLen + 1 + rightLen <= targetCols) {
                     val combined = ArrayList<TerminalCell>(targetCols)
                     combined.addAll(left)
                     val gap = targetCols - leftLen - rightLen
@@ -110,36 +110,39 @@ class TerminalMobileReflow {
                         cursorMapped = true
                     }
                     outputRows.add(padRow(combined, targetCols, blankCell))
-                } else {
-                    val leftWrap = softWrap(left, targetCols, blankCell, cursorCol?.takeIf { it < rightOriginStart })
-                    if (leftWrap.cursor != null) {
-                        mappedCursorX = leftWrap.cursor.first
-                        mappedCursorY = outputRows.size + leftWrap.cursor.second
+                } else if (rightLen + 4 <= targetCols) {
+                    val fittedLeft = ellipsize(left, targetCols - rightLen - 1)
+                    val gap = max(1, targetCols - fittedLeft.size - rightLen)
+                    val combined = ArrayList<TerminalCell>(targetCols)
+                    combined.addAll(fittedLeft)
+                    repeat(gap) { combined.add(blankCell) }
+                    combined.addAll(right)
+                    if (cursorCol != null) {
+                        mappedCursorY = outputRows.size
+                        mappedCursorX = if (cursorCol >= rightOriginStart) {
+                            min(targetCols - 1, fittedLeft.size + gap + (cursorCol - rightOriginStart))
+                        } else {
+                            min(max(0, fittedLeft.size - 1), cursorCol)
+                        }
                         cursorMapped = true
                     }
-                    outputRows.addAll(leftWrap.rows)
-
-                    val rightCursor = cursorCol?.takeIf { it >= rightOriginStart }?.let { it - rightOriginStart }
-                    if (rightLen <= targetCols) {
-                        val padLeft = targetCols - rightLen
-                        val aligned = ArrayList<TerminalCell>(targetCols)
-                        repeat(padLeft) { aligned.add(blankCell) }
-                        aligned.addAll(right)
-                        if (rightCursor != null) {
-                            mappedCursorX = min(targetCols - 1, padLeft + rightCursor)
-                            mappedCursorY = outputRows.size
-                            cursorMapped = true
+                    outputRows.add(padRow(combined, targetCols, blankCell))
+                } else {
+                    val fittedRight = if (rightLen <= targetCols) right else ellipsize(right, targetCols)
+                    val padLeft = max(0, targetCols - fittedRight.size)
+                    val aligned = ArrayList<TerminalCell>(targetCols)
+                    repeat(padLeft) { aligned.add(blankCell) }
+                    aligned.addAll(fittedRight)
+                    if (cursorCol != null) {
+                        mappedCursorY = outputRows.size
+                        mappedCursorX = if (cursorCol >= rightOriginStart) {
+                            min(targetCols - 1, padLeft + (cursorCol - rightOriginStart))
+                        } else {
+                            0
                         }
-                        outputRows.add(padRow(aligned, targetCols, blankCell))
-                    } else {
-                        val rightWrap = softWrap(right, targetCols, blankCell, rightCursor)
-                        if (rightWrap.cursor != null) {
-                            mappedCursorX = rightWrap.cursor.first
-                            mappedCursorY = outputRows.size + rightWrap.cursor.second
-                            cursorMapped = true
-                        }
-                        outputRows.addAll(rightWrap.rows)
+                        cursorMapped = true
                     }
+                    outputRows.add(padRow(aligned, targetCols, blankCell))
                 }
                 continue
             }
@@ -352,6 +355,33 @@ class TerminalMobileReflow {
             lines.add(padRow(current, targetCols, blankCell))
         }
         return WrapResult(rows = lines, cursor = mappedCursor)
+    }
+
+    private fun ellipsize(cells: List<TerminalCell>, maxWidth: Int): List<TerminalCell> {
+        if (maxWidth <= 0) return emptyList()
+        if (cells.size <= maxWidth) return cells
+        val keepLimit = max(0, maxWidth - 1)
+        val out = ArrayList<TerminalCell>(maxWidth)
+        var i = 0
+        var lastVisible: TerminalCell? = null
+        while (i < cells.size) {
+            val cell = cells[i]
+            if (cell.width == 0) {
+                i++
+                continue
+            }
+            val span = if (cell.width == 2 && i + 1 < cells.size && cells[i + 1].width == 0) 2 else 1
+            if (out.size + span > keepLimit) break
+            out.add(cell)
+            lastVisible = cell
+            if (span == 2) out.add(cells[i + 1])
+            i += span
+        }
+        val template = lastVisible ?: cells.firstOrNull { it.width > 0 }
+        if (template != null) {
+            out.add(template.copy(text = "…", width = 1))
+        }
+        return out
     }
 
     private fun padRow(row: List<TerminalCell>, targetCols: Int, blankCell: TerminalCell): List<TerminalCell> {

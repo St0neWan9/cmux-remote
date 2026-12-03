@@ -64,6 +64,33 @@ public struct GhosttyRGB: Sendable, Equatable, Hashable {
         return best
     }
 
+    /// Adapts an explicit highlight background (e.g., Antigravity's dark-mode `48;5;236` `#303030`
+    /// inline-code chip or dark diff tint) so it renders with desktop-accurate subtlety on light
+    /// themes instead of heavy charcoal blocks, and symmetrically lifts bright light-mode chips on dark themes.
+    public func adaptedBackground(forTerminalBackground themeBg: GhosttyRGB) -> GhosttyRGB {
+        let (h, s, l) = toHSL()
+        let themeIsLight = themeBg.relativeLuminance >= 0.45
+
+        if themeIsLight && relativeLuminance < 0.25 {
+            if s < 0.22 {
+                // Dark neutral highlight (e.g. #262626–#4E4E4E, 48;5;236) -> soft warm/cool light-mode chip.
+                let amount = min(max(0.07 + l * 0.14, 0.07), 0.13)
+                return themeBg.blended(toward: GhosttyRGB(hex: 0x000000), amount: amount)
+            }
+            // Dark tinted highlight (e.g. diff green/red/blue badge) -> soft desktop light-mode pastel.
+            let liftedL = min(max(0.93 - l * 0.22, 0.85), 0.93)
+            let softenedS = min(s, 0.52)
+            return Self.fromHSL(h: h, s: softenedS, l: liftedL)
+        }
+
+        if !themeIsLight && relativeLuminance > 0.65 && s < 0.18 {
+            // Bright neutral light-mode highlight viewed on a dark theme -> subtle dark raised surface.
+            return themeBg.blended(toward: GhosttyRGB(hex: 0xFFFFFF), amount: 0.10)
+        }
+
+        return self
+    }
+
     /// Blends `self` toward `other` by `amount` in `[0, 1]`.
     public func blended(toward other: GhosttyRGB, amount: Double) -> GhosttyRGB {
         let t = min(max(amount, 0.0), 1.0)
