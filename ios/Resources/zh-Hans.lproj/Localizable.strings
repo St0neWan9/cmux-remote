@@ -399,5 +399,13 @@
 "mirror.mod.off" = "未按下";
 "mirror.mod.active" = "单次生效";
 "mirror.mod.locked" = "已锁定";
+"mirror.theme" = "终端配色主题";
+"mirror.theme.dark_section" = "暗色主题";
+"mirror.theme.light_section" = "亮色主题";
+"mirror.font_size.section" = "字体大小";
+"mirror.layout.section" = "窗口排布";
+"mirror.layout.reflow" = "移动端自适应重排";
+"mirror.layout.raw" = "桌面原始网格";
+"mirror.header.show" = "显示顶部栏";
 "error.mirror_unsupported" = "当前 Bridge 或终端来源不支持实时终端镜像。";
 "error.terminal_not_found" = "该对话对应的终端已停止或不存在。";

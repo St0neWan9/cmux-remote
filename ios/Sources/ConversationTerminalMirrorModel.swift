@@ -13,6 +13,13 @@ final class ConversationTerminalMirrorModel {
         let coalescible: Bool
     }
 
+    private struct CachedSnapshot {
+        let columns: Int
+        let rows: Int
+        let vt: Data?
+        let text: String
+    }
+
     let session: SessionDescriptor
     let client: RemoteClient
     private let engine: GhosttyTerminalEngine?
@@ -25,6 +32,7 @@ final class ConversationTerminalMirrorModel {
 
     private var lastRemoteRevision: String?
     private var lastRuntimeEpoch: String?
+    private var lastSnapshot: CachedSnapshot?
     private var useLegacyMirrorRoute = false
     private var inputQueue: [QueuedInput] = []
     private var inputTask: Task<Void, Never>?
@@ -34,11 +42,23 @@ final class ConversationTerminalMirrorModel {
     var workspaceID: String { session.workspaceID ?? "" }
     var isSending: Bool { sendingCount > 0 }
 
-    init(session: SessionDescriptor, client: RemoteClient) {
+    init(session: SessionDescriptor, client: RemoteClient, theme: GhosttyTerminalTheme = .defaultTheme) {
         self.session = session
         self.client = client
         self.allowsInput = client.allows(.terminalInput) && session.writable
-        self.engine = try? GhosttyTerminalEngine(columns: 100, rows: 32)
+        self.engine = try? GhosttyTerminalEngine(columns: 100, rows: 32, theme: theme)
+    }
+
+    /// Applies a new light/dark terminal color theme immediately without waiting for the next poll.
+    func applyTheme(_ theme: GhosttyTerminalTheme) {
+        guard let engine else { return }
+        _ = engine.setTheme(theme)
+        if let lastSnapshot {
+            let resolvedCols = lastSnapshot.columns > 0 ? lastSnapshot.columns : (frame?.columns ?? 100)
+            let resolvedRows = lastSnapshot.rows > 0 ? lastSnapshot.rows : (frame?.rows ?? 32)
+            frame = engine.loadSnapshot(columns: resolvedCols, rows: resolvedRows, vt: lastSnapshot.vt, fallbackText: lastSnapshot.text)
+            frameRevision &+= 1
+        }
     }
 
     /// Bounded adaptive polling loop; stops cleanly when the caller cancels its task.
@@ -216,6 +236,7 @@ final class ConversationTerminalMirrorModel {
             return false
         }
         lastRemoteRevision = revision
+        lastSnapshot = CachedSnapshot(columns: columns, rows: rows, vt: vt, text: text)
         guard let engine else { return false }
         let resolvedCols = columns > 0 ? columns : (frame?.columns ?? 100)
         let resolvedRows = rows > 0 ? rows : (frame?.rows ?? 32)

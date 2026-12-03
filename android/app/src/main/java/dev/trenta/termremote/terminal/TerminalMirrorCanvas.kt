@@ -1,0 +1,276 @@
+package dev.trenta.termremote.terminal
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Renders a [TerminalFrame] using native Android text/canvas drawing for crisp monospace
+ * alignment, CJK double-width glyphs, WCAG contrast adaptation across light/dark themes,
+ * and either mobile reflow (vertical auto-follow) or desktop grid (2D scroll + fit/1:1).
+ */
+@Composable
+fun TerminalMirrorCanvas(
+    frame: TerminalFrame?,
+    fallbackBackground: TerminalRgb,
+    fontSizeSp: Int,
+    reflowMode: Boolean,
+    fitToWidth: Boolean,
+    onViewportColumnsChanged: (Int) -> Unit,
+    onTap: () -> Unit,
+    onDoubleTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val baseFontPx = with(density) { fontSizeSp.sp.toPx() }
+    val horizontalPadDp = 8.dp
+    val horizontalPadPx = with(density) { horizontalPadDp.toPx() }
+
+    val baseMetrics = remember(baseFontPx) { measureMonospace(baseFontPx) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(fallbackBackground.toColor())
+            .pointerInput(reflowMode, onTap, onDoubleTap) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { if (!reflowMode) onDoubleTap() },
+                )
+            },
+    ) {
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val usableWidthPx = max(1f, viewportWidthPx - horizontalPadPx * 2f)
+        val fittingColumns = max(24, floor(usableWidthPx / baseMetrics.cellWidth).toInt())
+
+        LaunchedEffect(fittingColumns) {
+            onViewportColumnsChanged(fittingColumns)
+        }
+
+        if (frame == null) return@BoxWithConstraints
+
+        val effectiveScale = if (reflowMode) {
+            1f
+        } else if (fitToWidth) {
+            val rawWidth = max(1f, frame.columns * baseMetrics.cellWidth)
+            min(1f, max(0.32f, usableWidthPx / rawWidth))
+        } else {
+            1f
+        }
+
+        val drawFontPx = baseFontPx * effectiveScale
+        val metrics = remember(drawFontPx) { measureMonospace(drawFontPx) }
+        val paints = remember(drawFontPx) { TerminalPaints(drawFontPx) }
+
+        val gridWidthPx = max(usableWidthPx, frame.columns * metrics.cellWidth + horizontalPadPx * 2f)
+        val gridHeightPx = max(1f, frame.rows * metrics.cellHeight)
+        val gridWidthDp = with(density) { gridWidthPx.toDp() }
+        val gridHeightDp = with(density) { gridHeightPx.toDp() }
+
+        val verticalScroll = rememberScrollState()
+        val horizontalScroll = rememberScrollState()
+
+        // Auto-follow bottom in reflow mode when new output arrives while near the bottom.
+        LaunchedEffect(frame.rows, reflowMode) {
+            if (reflowMode && verticalScroll.maxValue > 0) {
+                val nearBottom = verticalScroll.value == 0 ||
+                    (verticalScroll.maxValue - verticalScroll.value) < (metrics.cellHeight * 4f).toInt()
+                if (nearBottom) {
+                    verticalScroll.scrollTo(verticalScroll.maxValue)
+                }
+            }
+        }
+
+        val scrollModifier = if (reflowMode) {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(verticalScroll)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(verticalScroll)
+                .horizontalScroll(horizontalScroll)
+        }
+
+        Box(
+            modifier = scrollModifier.padding(top = 26.dp, bottom = 12.dp),
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .width(gridWidthDp)
+                    .height(gridHeightDp),
+            ) {
+                val defaultBg = frame.defaultBg
+                drawRect(color = defaultBg.toColor(), size = size)
+
+                val cols = frame.columns
+                val rows = frame.rows
+                val cellW = metrics.cellWidth
+                val cellH = metrics.cellHeight
+                val baseline = metrics.baselineOffset
+                val padX = horizontalPadPx
+
+                // Pass 1: non-default cell backgrounds + cursor fill
+                for (r in 0 until rows) {
+                    val rowTop = r * cellH
+                    val rowOffset = r * cols
+                    for (c in 0 until cols) {
+                        val idx = rowOffset + c
+                        if (idx >= frame.cells.size) break
+                        val cell = frame.cells[idx]
+                        if (!cell.isDefaultBg || cell.isInverse) {
+                            drawRect(
+                                color = cell.bg.toColor(),
+                                topLeft = Offset(padX + c * cellW, rowTop),
+                                size = Size(cellW + 0.5f, cellH + 0.5f),
+                            )
+                        }
+                    }
+                }
+
+                if (frame.cursorVisible && frame.cursorX in 0 until cols && frame.cursorY in 0 until rows) {
+                    drawRect(
+                        color = frame.cursorColor.toColor(0.55f),
+                        topLeft = Offset(padX + frame.cursorX * cellW, frame.cursorY * cellH),
+                        size = Size(cellW, cellH),
+                    )
+                }
+
+                // Pass 2: glyphs + underline / strikethrough
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    for (r in 0 until rows) {
+                        val rowTop = r * cellH
+                        val textY = rowTop + baseline
+                        val rowOffset = r * cols
+                        for (c in 0 until cols) {
+                            val idx = rowOffset + c
+                            if (idx >= frame.cells.size) break
+                            val cell = frame.cells[idx]
+                            if (cell.width == 0 || cell.isInvisible) continue
+
+                            val x = padX + c * cellW
+                            val spanW = cellW * max(1, cell.width)
+
+                            val effectiveBg = if (!cell.isDefaultBg || cell.isInverse) cell.bg else defaultBg
+                            val minRatio = when {
+                                isBoxDrawingGlyph(cell.text) -> 1.8
+                                cell.isFaint -> 2.6
+                                else -> 4.2
+                            }
+                            val adaptedFg = if (cell.isDefaultFg && !cell.isInverse) {
+                                cell.fg
+                            } else {
+                                cell.fg.adjustedForContrast(effectiveBg, minimumRatio = minRatio)
+                            }
+                            val alpha = if (cell.isFaint) 170 else 255
+
+                            if (cell.text.isNotEmpty() && cell.text != " ") {
+                                val paint = paints.select(bold = cell.isBold, italic = cell.isItalic)
+                                paint.color = adaptedFg.toArgb(alpha)
+                                native.drawText(cell.text, x, textY, paint)
+                            }
+
+                            if (cell.isUnderline) {
+                                val uColor = adaptedFg.toColor(alpha / 255f)
+                                drawRect(
+                                    color = uColor,
+                                    topLeft = Offset(x, rowTop + cellH - max(1.5f, cellH * 0.08f)),
+                                    size = Size(spanW, max(1f, cellH * 0.06f)),
+                                )
+                            }
+                            if (cell.isStrikethrough) {
+                                val sColor = adaptedFg.toColor(alpha / 255f)
+                                drawRect(
+                                    color = sColor,
+                                    topLeft = Offset(x, rowTop + cellH * 0.52f),
+                                    size = Size(spanW, max(1f, cellH * 0.06f)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class MonospaceMetrics(
+    val cellWidth: Float,
+    val cellHeight: Float,
+    val baselineOffset: Float,
+)
+
+private fun measureMonospace(fontPx: Float): MonospaceMetrics {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.MONOSPACE
+        textSize = fontPx
+    }
+    val cellWidth = max(4f, paint.measureText("M"))
+    val fm = paint.fontMetrics
+    val ascent = -fm.ascent
+    val descent = fm.descent
+    val lineHeight = ceil((ascent + descent + max(2f, fontPx * 0.18f)).toDouble()).toFloat()
+    val baselineOffset = ascent + max(1f, (lineHeight - (ascent + descent)) * 0.45f)
+    return MonospaceMetrics(
+        cellWidth = cellWidth,
+        cellHeight = max(8f, lineHeight),
+        baselineOffset = baselineOffset,
+    )
+}
+
+private class TerminalPaints(fontPx: Float) {
+    private val regular = makePaint(fontPx, Typeface.NORMAL)
+    private val bold = makePaint(fontPx, Typeface.BOLD)
+    private val italic = makePaint(fontPx, Typeface.ITALIC)
+    private val boldItalic = makePaint(fontPx, Typeface.BOLD_ITALIC)
+
+    fun select(bold: Boolean, italic: Boolean): Paint = when {
+        bold && italic -> boldItalic
+        bold -> this.bold
+        italic -> this.italic
+        else -> regular
+    }
+
+    companion object {
+        private fun makePaint(fontPx: Float, style: Int): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.MONOSPACE, style)
+            textSize = fontPx
+            isSubpixelText = true
+        }
+    }
+}
+
+private fun isBoxDrawingGlyph(text: String): Boolean {
+    if (text.length != 1) return false
+    val code = text[0].code
+    return code in 0x2500..0x257F
+}

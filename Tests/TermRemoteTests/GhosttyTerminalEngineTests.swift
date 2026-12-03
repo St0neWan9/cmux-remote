@@ -76,4 +76,70 @@ import TermRemoteGhostty
         let bracketed = try #require(engine.encodePaste("hello\nworld"))
         #expect(String(decoding: bracketed, as: UTF8.self) == "\u{1b}[200~hello\nworld\u{1b}[201~")
     }
+
+    @Test func appliesLightAndDarkThemePalettesAndAdaptsTrueColorContrast() throws {
+        let engine = try GhosttyTerminalEngine(columns: 40, rows: 6, theme: .tokyoNight)
+        let vt = Data("\u{1b}[31mR\u{1b}[0mD".utf8)
+        let darkFrame = engine.loadSnapshot(columns: 40, rows: 6, vt: vt, fallbackText: "")
+        #expect(darkFrame.defaultBackground == GhosttyTerminalTheme.tokyoNight.background)
+        #expect(darkFrame.defaultForeground == GhosttyTerminalTheme.tokyoNight.foreground)
+        #expect(darkFrame.grid[0][0].foreground == GhosttyTerminalTheme.tokyoNight.ansiPalette[1])
+        #expect(darkFrame.grid[0][1].foreground == GhosttyTerminalTheme.tokyoNight.foreground)
+
+        let lightFrame = engine.setTheme(.githubLight)
+        #expect(lightFrame.defaultBackground == GhosttyTerminalTheme.githubLight.background)
+        #expect(lightFrame.defaultForeground == GhosttyTerminalTheme.githubLight.foreground)
+        #expect(lightFrame.grid[0][0].foreground == GhosttyTerminalTheme.githubLight.ansiPalette[1])
+        #expect(lightFrame.grid[0][1].foreground == GhosttyTerminalTheme.githubLight.foreground)
+
+        // Hardcoded light-on-dark TrueColor text (#E8EAED) must adapt to legible dark ink on white.
+        let lightGrayOnDark = GhosttyRGB(hex: 0xE8EAED)
+        let adapted = lightGrayOnDark.adjustedForContrast(against: GhosttyTerminalTheme.githubLight.background, minimumRatio: 4.2)
+        #expect(adapted.contrastRatio(against: GhosttyTerminalTheme.githubLight.background) >= 4.2)
+        // Already high-contrast colors stay untouched.
+        let untouched = GhosttyRGB(hex: 0x0969DA).adjustedForContrast(against: GhosttyTerminalTheme.githubLight.background, minimumRatio: 4.2)
+        #expect(untouched == GhosttyRGB(hex: 0x0969DA))
+    }
+
+    @Test func reflowsWideAntigravityAndClaudeCodeTUIsToMobileWidth() throws {
+        let engine = try GhosttyTerminalEngine(columns: 160, rows: 16, theme: .ghosttyDark)
+        let rule = String(repeating: "─", count: 160)
+        let agyVT = "\u{1b}[2J\u{1b}[H" + [
+            "\u{1b}[38;2;60;64;67m\(rule)\u{1b}[0m",
+            "\u{1b}[38;2;138;180;248m>\u{1b}[0m 你好世界这是一段用来测试移动端自适应重排的长中文句子",
+            "\u{1b}[38;2;60;64;67m\(rule)\u{1b}[0m",
+            "\u{1b}[38;2;154;160;166mesc to cancel" + String(repeating: " ", count: 118) + "\u{1b}[38;2;249;171;0mauto\u{1b}[38;2;154;160;166m · Gemini 4 Neon · high\u{1b}[0m",
+            "\u{1b}[2;5H\u{1b}[?25h"
+        ].joined(separator: "\r\n")
+        let wideFrame = engine.loadSnapshot(columns: 160, rows: 16, vt: Data(agyVT.utf8), fallbackText: "")
+        let mobile = GhosttyMobileReflow().reflow(wideFrame, targetColumns: 44)
+
+        #expect(mobile.columns == 44)
+        // Divider fits cleanly on 1 row of 44 dashes instead of wrapping 4 times.
+        #expect(mobile.grid[0].count == 44)
+        #expect(mobile.grid[0].allSatisfy { $0.text == "─" })
+        // Prompt wraps cleanly without splitting wide CJK characters, and cursor remaps accurately.
+        #expect(mobile.cursorVisible)
+        #expect(mobile.cursorY == 1)
+        #expect(mobile.cursorX == 4)
+        // Split status bar compacts huge whitespace gap instead of producing blank wrapped lines.
+        let statusLines = mobile.plainText.split(separator: "\n").map(String.init)
+        #expect(statusLines.contains { $0.contains("esc to cancel") })
+        #expect(statusLines.contains { $0.contains("Gemini 4 Neon") })
+
+        // Claude Code rounded box borders refit to mobile width.
+        let claudeRule = String(repeating: "─", count: 118)
+        let claudeVT = "\u{1b}[2J\u{1b}[H" + [
+            "╭\(claudeRule)╮",
+            "│ ❯ Refactor terminal layout for mobile screens" + String(repeating: " ", count: 72) + "│",
+            "╰\(claudeRule)╯"
+        ].joined(separator: "\r\n")
+        let claudeWide = engine.loadSnapshot(columns: 120, rows: 8, vt: Data(claudeVT.utf8), fallbackText: "")
+        let claudeMobile = GhosttyMobileReflow().reflow(claudeWide, targetColumns: 42)
+        #expect(claudeMobile.grid[0].first?.text == "╭")
+        #expect(claudeMobile.grid[0].last?.text == "╮")
+        #expect(claudeMobile.grid[0].count == 42)
+        #expect(claudeMobile.grid.last?.first?.text == "╰")
+        #expect(claudeMobile.grid.last?.last?.text == "╯")
+    }
 }

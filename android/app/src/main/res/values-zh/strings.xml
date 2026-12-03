@@ -469,4 +469,23 @@
     <string name="quota_codex_empty">暂未在 Mac 上检测到包含配额数据的 Codex 会话文件。</string>
     <string name="quota_resets_at">重置于 %1$s</string>
     <string name="quota_resets_at_countdown">重置于 %1$s（%2$s后）</string>
+    <string name="mirror_open">终端镜像</string>
+    <string name="mirror_close">返回对话</string>
+    <string name="mirror_loading">正在连接终端…</string>
+    <string name="mirror_read_only">只读模式</string>
+    <string name="mirror_keyboard_ime">输入法</string>
+    <string name="mirror_keyboard_pc">电脑键盘</string>
+    <string name="mirror_keyboard_hide">收起键盘</string>
+    <string name="mirror_ime_placeholder">使用系统输入法输入…</string>
+    <string name="mirror_paste">粘贴</string>
+    <string name="mirror_zoom_fit">适应屏幕</string>
+    <string name="mirror_zoom_actual">原始大小</string>
+    <string name="mirror_key_enter">回车</string>
+    <string name="mirror_theme">终端主题</string>
+    <string name="mirror_theme_dark_section">暗色主题</string>
+    <string name="mirror_theme_light_section">亮色主题</string>
+    <string name="mirror_font_size_section">字号大小</string>
+    <string name="mirror_layout_reflow">移动端重排</string>
+    <string name="mirror_layout_raw">桌面原始网格</string>
+    <string name="mirror_header_reveal">展开顶部栏</string>
 </resources>

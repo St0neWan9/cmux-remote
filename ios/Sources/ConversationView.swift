@@ -32,6 +32,9 @@ struct ConversationView: View {
     @State private var showFeed = false
     @State private var showTiming = false
     @State private var showTerminalMirror = false
+    @State private var terminalThemeStore = TerminalThemeStore()
+    @State private var mirrorHeaderVisible = true
+    @State private var mirrorHeaderHideTask: Task<Void, Never>?
     @State private var confirmHardStop = false
     @State private var showingPhotos = false
     @State private var showingImageFiles = false
@@ -78,36 +81,71 @@ struct ConversationView: View {
     /// Drawn as a centred overlay instead of a row, because the empty timeline's blank tail rests an only row
     /// against the composer, where the label would sit half under it.
     private var showsInitialLoading: Bool { model.messages.isEmpty && model.error == nil && model.historyGeneration == nil }
+    private var mirrorChrome: TerminalChromePalette { TerminalChromePalette(theme: terminalThemeStore.theme) }
+    private var activeColorScheme: ColorScheme { showTerminalMirror ? mirrorChrome.colorScheme : .light }
     var body: some View {
-        Group {
+        ZStack(alignment: .top) {
             if showTerminalMirror {
-                ConversationTerminalMirrorView(session: model.session, client: model.client)
+                ConversationTerminalMirrorView(
+                    session: model.session,
+                    client: model.client,
+                    themeStore: terminalThemeStore,
+                    headerVisible: $mirrorHeaderVisible,
+                    onHideHeader: { hideMirrorHeader() }
+                )
+                if mirrorHeaderVisible {
+                    VStack(spacing: 6) {
+                        header
+                        ConnectionStatusBar(state: shownLinkState == .connecting ? nil : shownLinkState) { Task { await reconnect() } }
+                    }
+                    .background(mirrorChrome.headerBackground.ignoresSafeArea(edges: .top))
+                    .overlay(Rectangle().frame(height: 0.5).foregroundStyle(mirrorChrome.dividerHairline), alignment: .bottom)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    mirrorHeaderRevealPill
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             } else {
                 timelineScroller()
             }
         }
-        .background((showTerminalMirror ? Color(red: 0x14 / 255.0, green: 0x16 / 255.0, blue: 0x1B / 255.0) : Color.white).ignoresSafeArea())
+        .background((showTerminalMirror ? mirrorChrome.terminalSurface : Color.white).ignoresSafeArea())
         .background(InteractivePopInstaller())
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 6) {
-                header
-                // Once the link is up the page may still be showing what it had before the reader left; it says so
-                // until the first fresh read lands. The opening spinner already says it for an empty page.
-                // The page uses the list's own link and never dials it; a dial in progress is the list's to show, on
-                // its Mac's tab, and here only means content is on its way (see `showsUpdating`). A link that failed
-                // still offers its retry at the top.
-                ConnectionStatusBar(state: shownLinkState == .connecting ? nil : shownLinkState) { Task { await reconnect() } }
+            if !showTerminalMirror {
+                VStack(spacing: 6) {
+                    header
+                    // Once the link is up the page may still be showing what it had before the reader left; it says so
+                    // until the first fresh read lands. The opening spinner already says it for an empty page.
+                    // The page uses the list's own link and never dials it; a dial in progress is the list's to show, on
+                    // its Mac's tab, and here only means content is on its way (see `showsUpdating`). A link that failed
+                    // still offers its retry at the top.
+                    ConnectionStatusBar(state: shownLinkState == .connecting ? nil : shownLinkState) { Task { await reconnect() } }
+                }
+                // A translucent white veil, like the page itself: content shows faintly under it, with no material
+                // tint and no per-row rasterization.
+                .background(Color.white.opacity(0.95))
             }
-            // A translucent white veil, like the page itself: content shows faintly under it, with no material
-            // tint and no per-row rasterization.
-            .background(Color.white.opacity(0.95))
         }
         .task { guard sharedLinkState == nil else { return }; for await state in model.client.linkStates() { linkState = state } }
         // The first page lands, then the rest of the conversation is filled into the store in the background.
         .onChange(of: model.historyGeneration) { _, _ in model.startBackfill() }
         .onChange(of: model.canMirrorTerminal) { _, available in
             if !available && showTerminalMirror { showTerminalMirror = false }
+        }
+        .onChange(of: showTerminalMirror) { _, mirroring in
+            if mirroring {
+                showMirrorHeaderWithAutoHide()
+            } else {
+                mirrorHeaderHideTask?.cancel()
+                mirrorHeaderHideTask = nil
+                mirrorHeaderVisible = true
+            }
+        }
+        .onDisappear {
+            mirrorHeaderHideTask?.cancel()
+            mirrorHeaderHideTask = nil
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !showTerminalMirror {
@@ -229,7 +267,8 @@ struct ConversationView: View {
             await model.observeChanges()
             await caughtUp
         }
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, activeColorScheme)
+        .preferredColorScheme(showTerminalMirror ? activeColorScheme : nil)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
         .accessibilityAction(.escape) { dismiss() }
     }
@@ -650,6 +689,63 @@ struct ConversationView: View {
             } label: { Image(systemName: "ellipsis").font(.system(size: 22, weight: .medium)).modifier(FloatingGlassCircle()) }
                 .tint(.primary).accessibilityLabel(String(localized: "chat.more")).accessibilityIdentifier("chat.more")
         }.padding(.horizontal, MobileDesign.pageInset).padding(.vertical, 8)
+    }
+
+    /// Subtle translucent top pill shown when the mirror header auto-hides; tapping or pulling down reveals the header.
+    private var mirrorHeaderRevealPill: some View {
+        Button {
+            showMirrorHeaderWithAutoHide()
+        } label: {
+            HStack(spacing: 4) {
+                Capsule()
+                    .fill(mirrorChrome.secondaryInk.opacity(0.65))
+                    .frame(width: 24, height: 3.5)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(mirrorChrome.secondaryInk)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(mirrorChrome.revealPillBackground, in: Capsule())
+            .overlay(Capsule().stroke(mirrorChrome.keyBorder, lineWidth: 0.5))
+            .frame(minWidth: 64, minHeight: 44, alignment: .top)
+            .padding(.top, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .gesture(
+            DragGesture(minimumDistance: 12)
+                .onEnded { value in
+                    if value.translation.height > 12 {
+                        showMirrorHeaderWithAutoHide()
+                    }
+                }
+        )
+        .accessibilityLabel(String(localized: "mirror.header.show"))
+        .accessibilityIdentifier("mirror.header.reveal")
+    }
+
+    private func showMirrorHeaderWithAutoHide() {
+        mirrorHeaderHideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.22)) {
+            mirrorHeaderVisible = true
+        }
+        mirrorHeaderHideTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(3.5)) } catch { return }
+            guard showTerminalMirror else { return }
+            withAnimation(.easeInOut(duration: 0.24)) {
+                mirrorHeaderVisible = false
+            }
+        }
+    }
+
+    private func hideMirrorHeader() {
+        mirrorHeaderHideTask?.cancel()
+        mirrorHeaderHideTask = nil
+        guard mirrorHeaderVisible else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            mirrorHeaderVisible = false
+        }
     }
 }
 

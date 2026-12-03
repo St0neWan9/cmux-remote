@@ -1,18 +1,25 @@
 import UIKit
 
-/// Hosts the `UIScrollView` and `GhosttyGridDrawView` with pinch-to-zoom and double-tap zoom toggle.
+/// Hosts the `UIScrollView` and `GhosttyGridDrawView`, supporting both adaptive mobile reflow
+/// (1:1 crisp font with vertical auto-follow scrolling) and raw desktop grid (2D pinch-to-zoom).
 final class GhosttyTerminalScrollContainer: UIView {
     let scrollView = UIScrollView()
     let gridView = GhosttyGridDrawView()
     var onDoubleTap: ((CGPoint) -> Void)?
     var onSingleTap: (() -> Void)?
+    var onViewportColumnsChanged: ((Int) -> Void)?
+
     private var lastBoundsSize: CGSize = .zero
     private var lastGridSize: CGSize = .zero
     private var pendingFit = true
+    private var reflowMode = true
+    private var currentFontSize: CGFloat = 14.0
+    private var lastReportedColumns = 0
+    private var hasAutoScrolledInitial = false
 
     var computedFitScale: CGFloat {
         let gridWidth = max(1, gridView.intrinsicGridSize.width)
-        let availWidth = max(1, scrollView.bounds.width - 12)
+        let availWidth = max(1, scrollView.bounds.width - 8)
         return min(1.0, max(0.25, availWidth / gridWidth))
     }
 
@@ -54,39 +61,80 @@ final class GhosttyTerminalScrollContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize {
+            let wasNearBottom = isNearBottom()
             lastBoundsSize = bounds.size
-            syncZoom(fitToWidth: pendingFit, animated: false, forceRecalculate: true)
+            reportViewportColumnsIfNeeded()
+            syncZoom(fitToWidth: pendingFit, reflowMode: reflowMode, fontSize: currentFontSize, animated: false, forceRecalculate: true)
+            if reflowMode && (wasNearBottom || !hasAutoScrolledInitial) {
+                scrollToBottom(animated: false)
+            }
         }
     }
 
-    func syncZoom(fitToWidth: Bool, animated: Bool, forceRecalculate: Bool = false) {
+    func syncZoom(fitToWidth: Bool, reflowMode: Bool, fontSize: CGFloat, animated: Bool, forceRecalculate: Bool = false) {
+        let wasNearBottom = isNearBottom()
         let size = gridView.intrinsicGridSize
         let sizeChanged = size != lastGridSize
         let fitChanged = fitToWidth != pendingFit
-        pendingFit = fitToWidth
+        let modeChanged = reflowMode != self.reflowMode
+        let fontChanged = abs(fontSize - currentFontSize) > 0.1
 
-        if sizeChanged {
+        pendingFit = fitToWidth
+        self.reflowMode = reflowMode
+        currentFontSize = fontSize
+
+        if fontChanged || modeChanged {
+            reportViewportColumnsIfNeeded()
+        }
+
+        if sizeChanged || modeChanged || fontChanged {
             lastGridSize = size
             let currentScale = scrollView.zoomScale
             gridView.transform = .identity
             gridView.frame = CGRect(origin: .zero, size: size)
             scrollView.contentSize = size
-            scrollView.zoomScale = currentScale
+            if !reflowMode {
+                scrollView.zoomScale = currentScale
+            }
+        }
+
+        if reflowMode {
+            scrollView.minimumZoomScale = 1.0
+            scrollView.maximumZoomScale = 1.0
+            if abs(scrollView.zoomScale - 1.0) > 0.01 {
+                scrollView.setZoomScale(1.0, animated: false)
+            }
+            scrollView.contentSize = size
+            scrollView.contentInset = UIEdgeInsets(top: 26, left: 0, bottom: 12, right: 0)
+            if sizeChanged || modeChanged || forceRecalculate {
+                if !hasAutoScrolledInitial || wasNearBottom || modeChanged {
+                    hasAutoScrolledInitial = true
+                    scrollToBottom(animated: false)
+                }
+            }
+            return
         }
 
         let fitScale = computedFitScale
         scrollView.minimumZoomScale = min(fitScale, 0.5)
+        scrollView.maximumZoomScale = 2.5
 
-        if sizeChanged || fitChanged || forceRecalculate {
+        if sizeChanged || fitChanged || modeChanged || forceRecalculate {
             let target = fitToWidth ? fitScale : max(1.0, fitScale)
             if abs(scrollView.zoomScale - target) > 0.01 {
                 scrollView.setZoomScale(target, animated: animated)
             }
             centerGridIfNeeded()
+            if !fitToWidth && fitChanged {
+                // Anchor 1:1 desktop zoom to the leading edge so the prompt stays in view.
+                let minX = -scrollView.contentInset.left
+                scrollView.setContentOffset(CGPoint(x: minX, y: scrollView.contentOffset.y), animated: animated)
+            }
         }
     }
 
     func toggleZoom(fitToWidth: Bool, around pointInGrid: CGPoint) {
+        guard !reflowMode else { return }
         pendingFit = fitToWidth
         let fitScale = computedFitScale
         if fitToWidth {
@@ -101,10 +149,37 @@ final class GhosttyTerminalScrollContainer: UIView {
     }
 
     func centerGridIfNeeded() {
+        guard !reflowMode else {
+            scrollView.contentInset = UIEdgeInsets(top: 26, left: 0, bottom: 12, right: 0)
+            return
+        }
         let boundsSize = scrollView.bounds.size
         let contentSize = scrollView.contentSize
-        let horizontalInset = max(6, (boundsSize.width - contentSize.width) / 2)
-        scrollView.contentInset = UIEdgeInsets(top: 6, left: horizontalInset, bottom: 10, right: horizontalInset)
+        let horizontalInset = max(4, (boundsSize.width - contentSize.width) / 2)
+        scrollView.contentInset = UIEdgeInsets(top: 26, left: horizontalInset, bottom: 12, right: horizontalInset)
+    }
+
+    private func isNearBottom() -> Bool {
+        let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.contentInset.bottom
+        let contentBottom = scrollView.contentSize.height
+        return contentBottom <= scrollView.bounds.height || (contentBottom - visibleBottom) <= 48
+    }
+
+    private func scrollToBottom(animated: Bool) {
+        let maxOffsetY = max(
+            -scrollView.contentInset.top,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.contentInset.bottom
+        )
+        scrollView.setContentOffset(CGPoint(x: -scrollView.contentInset.left, y: maxOffsetY), animated: animated)
+    }
+
+    private func reportViewportColumnsIfNeeded() {
+        guard bounds.width > 0 else { return }
+        let cols = GhosttyGridDrawView.columnsFitting(viewportWidth: bounds.width, fontSize: currentFontSize)
+        if cols != lastReportedColumns {
+            lastReportedColumns = cols
+            onViewportColumnsChanged?(cols)
+        }
     }
 
     @objc private func didDoubleTap(_ recognizer: UITapGestureRecognizer) {

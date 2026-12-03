@@ -3,6 +3,7 @@ import SwiftUI
 /// A consistent 44-point target for navigation and other floating icon controls.
 struct FloatingIconStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var colorScheme
     func makeBody(configuration: Configuration) -> some View {
         let label = configuration.label
             .font(.system(size: 20, weight: .medium))
@@ -15,7 +16,8 @@ struct FloatingIconStyle: ButtonStyle {
                 // draw an imitation of it.
                 label.glassEffect(.regular.interactive(), in: .circle)
             } else {
-                label.background(Color.white, in: Circle()).shadow(color: MobileDesign.shadow, radius: 12, y: 3)
+                let fill = colorScheme == .dark ? Color(white: 0.22) : Color.white
+                label.background(fill, in: Circle()).shadow(color: MobileDesign.shadow, radius: 12, y: 3)
             }
         }
     }
@@ -24,13 +26,15 @@ struct FloatingIconStyle: ButtonStyle {
 /// The same look for a control that is not a `Button` (a `Menu` label, an icon inside a row): the system's glass on
 /// iOS 26, the app's white circle on older systems.
 struct FloatingGlassCircle: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     var size: CGFloat = MobileDesign.controlHeight
     func body(content: Content) -> some View {
         Group {
             if #available(iOS 26.0, *) {
                 content.frame(width: size, height: size).glassEffect(.regular, in: .circle)
             } else {
-                content.frame(width: size, height: size).background(Color.white, in: Circle())
+                let fill = colorScheme == .dark ? Color(white: 0.22) : Color.white
+                content.frame(width: size, height: size).background(fill, in: Circle())
                     .shadow(color: MobileDesign.shadow, radius: 12, y: 3)
             }
         }

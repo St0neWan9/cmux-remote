@@ -6,6 +6,7 @@ import TermRemoteGhostty
 /// sticky/locked modifiers (Ctrl/Alt/Shift/Super), full QWERTY+symbols, and inverted-T arrows.
 struct TerminalPCKeyboardView: View {
     @Binding var modifiers: TerminalModifierLatch
+    let palette: TerminalChromePalette
     let enabled: Bool
     let onKey: (GhosttyVirtualKey) -> Void
 
@@ -14,15 +15,15 @@ struct TerminalPCKeyboardView: View {
 
     private var shifted: Bool { modifiers.shift.isActive }
 
-    private let panelBackground = Color(red: 0x16 / 255.0, green: 0x18 / 255.0, blue: 0x1E / 255.0)
-    private let keyFill = Color(red: 0x2A / 255.0, green: 0x2E / 255.0, blue: 0x38 / 255.0)
-    private let specialKeyFill = Color(red: 0x20 / 255.0, green: 0x23 / 255.0, blue: 0x2C / 255.0)
-    private let keyBorder = Color.white.opacity(0.08)
-    private let keyInk = Color(red: 0xF1 / 255.0, green: 0xF2 / 255.0, blue: 0xED / 255.0)
-    private let secondaryInk = Color(red: 0xB8 / 255.0, green: 0xBC / 255.0, blue: 0xB0 / 255.0)
-    private let brandBlue = Color(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0)
-    private let softBlue = Color(red: 0x20 / 255.0, green: 0x3C / 255.0, blue: 0x67 / 255.0)
-    private let lightBlueInk = Color(red: 0x8B / 255.0, green: 0xB4 / 255.0, blue: 0xFF / 255.0)
+    private var panelBackground: Color { palette.keyboardPanel }
+    private var keyFill: Color { palette.keyFill }
+    private var specialKeyFill: Color { palette.specialKeyFill }
+    private var keyBorder: Color { palette.keyBorder }
+    private var keyInk: Color { palette.primaryInk }
+    private var secondaryInk: Color { palette.secondaryInk }
+    private var brandBlue: Color { palette.brandBlue }
+    private var softBlue: Color { palette.softBlue }
+    private var lightBlueInk: Color { palette.accentInk }
 
     var body: some View {
         VStack(spacing: 5) {

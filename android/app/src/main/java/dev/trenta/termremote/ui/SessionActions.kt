@@ -52,10 +52,12 @@ fun ModelMenu(
     modifier: Modifier = Modifier,
     /** When set, the menu is the subtitle line itself rather than a pill. */
     label: String? = null,
+    textColor: androidx.compose.ui.graphics.Color? = null,
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     var custom by remember { mutableStateOf(false) }
     var customText by remember { mutableStateOf("") }
+    val resolvedColor = textColor ?: MobileDesign.Muted
     Box(modifier) {
         Row(
             modifier = (if (label != null) Modifier else Modifier.clip(CircleShape).background(MobileDesign.Soft))
@@ -66,7 +68,7 @@ fun ModelMenu(
         ) {
             Text(
                 text = label ?: current ?: stringResource(R.string.common_model),
-                color = if (enabled) MobileDesign.Muted else MobileDesign.Muted.copy(alpha = 0.6f),
+                color = if (enabled) resolvedColor else resolvedColor.copy(alpha = 0.6f),
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

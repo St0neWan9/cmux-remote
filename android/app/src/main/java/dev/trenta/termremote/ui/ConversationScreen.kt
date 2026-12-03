@@ -100,6 +100,23 @@ import dev.trenta.termremote.ConversationUi
 import dev.trenta.termremote.R
 import dev.trenta.termremote.data.ChatMessage
 import dev.trenta.termremote.data.SessionDescriptor
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.view.WindowCompat
+import dev.trenta.termremote.terminal.ConversationTerminalMirrorView
+import dev.trenta.termremote.terminal.TerminalChromePalette
+import dev.trenta.termremote.terminal.TerminalMirrorSettings
+import dev.trenta.termremote.terminal.TerminalMirrorState
+import dev.trenta.termremote.terminal.TerminalModifiers
+import dev.trenta.termremote.terminal.TerminalVirtualKey
 import dev.trenta.termremote.ui.components.WorkingIndicator
 import dev.trenta.termremote.ui.markdown.MarkdownText
 import dev.trenta.termremote.ui.theme.MobileDesign
@@ -166,11 +183,138 @@ fun ConversationScreen(
     onRetryConnection: (() -> Unit)? = null,
     onPickImageFile: (() -> Unit)? = null,
     onOpenFeed: (() -> Unit)? = null,
+    canMirrorTerminal: Boolean = false,
+    mirrorOpen: Boolean = false,
+    mirrorState: TerminalMirrorState = TerminalMirrorState(),
+    mirrorSettings: TerminalMirrorSettings = TerminalMirrorSettings(),
+    onToggleMirror: (() -> Unit)? = null,
+    onMirrorSettingsChange: (TerminalMirrorSettings) -> Unit = {},
+    onMirrorVirtualKey: (TerminalVirtualKey, TerminalModifiers) -> Unit = { _, _ -> },
+    onMirrorCommittedText: (String, TerminalModifiers) -> Unit = { _, _ -> },
+    onMirrorPaste: (String) -> Unit = {},
+    onMirrorRefresh: () -> Unit = {},
 ) {
     var renaming by remember { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var mirrorHeaderVisible by remember { mutableStateOf(true) }
+    val mirrorPalette = remember(mirrorSettings.theme) { TerminalChromePalette(mirrorSettings.theme) }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val view = androidx.compose.ui.platform.LocalView.current
+
+    // Auto-hide the theme-matched header in terminal mirror mode so mobile TUI gets maximum height.
+    LaunchedEffect(mirrorOpen) {
+        mirrorHeaderVisible = true
+    }
+    LaunchedEffect(mirrorOpen, mirrorHeaderVisible) {
+        if (mirrorOpen && mirrorHeaderVisible) {
+            kotlinx.coroutines.delay(3_500L)
+            mirrorHeaderVisible = false
+        }
+    }
+
+    // Match Android system bar icon contrast to the selected dark or light terminal theme.
+    DisposableEffect(mirrorOpen, mirrorPalette.isDark) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null && mirrorOpen) {
+            controller.isAppearanceLightStatusBars = !mirrorPalette.isDark
+            controller.isAppearanceLightNavigationBars = !mirrorPalette.isDark
+        }
+        onDispose {
+            if (controller != null) {
+                controller.isAppearanceLightStatusBars = true
+                controller.isAppearanceLightNavigationBars = true
+            }
+        }
+    }
+
+    if (mirrorOpen) {
+        Box(modifier.fillMaxSize().background(mirrorPalette.terminalSurface)) {
+            ConversationTerminalMirrorView(
+                state = mirrorState,
+                settings = mirrorSettings,
+                headerVisible = mirrorHeaderVisible,
+                onSettingsChange = onMirrorSettingsChange,
+                onSendVirtualKey = onMirrorVirtualKey,
+                onSendCommittedText = onMirrorCommittedText,
+                onPasteText = onMirrorPaste,
+                onRefresh = onMirrorRefresh,
+                onHideHeader = { mirrorHeaderVisible = false },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            AnimatedVisibility(
+                visible = mirrorHeaderVisible,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    ConversationHeader(
+                        title = state.session.title,
+                        subtitle = subtitle(state.session, state.agentModel, hostName, LocalContext.current),
+                        onBack = onBack,
+                        models = models,
+                        currentModel = state.agentModel,
+                        canSwitchModel = canControl && state.session.writable && !state.session.working && !busy && !pendingSend,
+                        onSwitchModel = onSwitchModel,
+                        onRename = if (canControl && state.session.writable) { { renaming = true } } else null,
+                        onOpenProject = onOpenProject,
+                        onOpenFeed = onOpenFeed,
+                        onOpenTiming = onOpenTiming,
+                        onRefresh = onMirrorRefresh,
+                        onForceStop = onForceStop?.takeIf { state.session.working && canControl },
+                        onSoftStop = if (state.activeResponse || state.session.working) onStop else null,
+                        canMirrorTerminal = canMirrorTerminal,
+                        mirrorOpen = true,
+                        onToggleMirror = onToggleMirror,
+                        mirrorPalette = mirrorPalette,
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = mirrorPalette.dividerHairline)
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !mirrorHeaderVisible,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(mirrorPalette.revealPillBackground)
+                        .border(0.5.dp, mirrorPalette.dividerHairline, CircleShape)
+                        .clickable { mirrorHeaderVisible = true }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures { _, dragAmount ->
+                                if (dragAmount > 8f) mirrorHeaderVisible = true
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("mirror.header.reveal"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 22.dp, height = 3.dp)
+                            .clip(CircleShape)
+                            .background(mirrorPalette.secondaryInk.copy(alpha = 0.72f)),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.mirror_header_reveal),
+                        tint = mirrorPalette.secondaryInk,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+    } else {
     Column(modifier.fillMaxSize().background(MobileDesign.Canvas)) {
         ConversationHeader(
             title = state.session.title,
@@ -191,6 +335,9 @@ fun ConversationScreen(
             onRefresh = onRefreshConversation,
             onForceStop = onForceStop?.takeIf { state.session.working && canControl },
             onSoftStop = if (state.activeResponse || state.session.working) onStop else null,
+            canMirrorTerminal = canMirrorTerminal,
+            mirrorOpen = false,
+            onToggleMirror = onToggleMirror,
         )
         // A white capsule floats over the page, as on the iPhone, for a link that failed, with its retry. A link
         // that is dialing only means content is on its way: the composer's status line says it is updating, since
@@ -384,6 +531,7 @@ fun ConversationScreen(
             )
         }
     }
+    }
     // A prepared image can be inspected before it is sent.
     previewImage?.let { bitmap ->
         androidx.compose.ui.window.Dialog(onDismissRequest = { previewImage = null }) {
@@ -462,32 +610,45 @@ fun ConversationHeader(
     onRefresh: (() -> Unit)? = null,
     onForceStop: (() -> Unit)? = null,
     onSoftStop: (() -> Unit)? = null,
+    canMirrorTerminal: Boolean = false,
+    mirrorOpen: Boolean = false,
+    onToggleMirror: (() -> Unit)? = null,
+    mirrorPalette: TerminalChromePalette? = null,
 ) {
     var confirmForceStop by remember { mutableStateOf(false) }
+    val buttonFill = mirrorPalette?.headerButtonFill ?: MobileDesign.Canvas
+    val buttonBorder = mirrorPalette?.dividerHairline ?: MobileDesign.Line
+    val titleColor = mirrorPalette?.primaryInk ?: MobileDesign.Ink
+    val subtitleColor = mirrorPalette?.secondaryInk ?: MobileDesign.Muted
+    val iconTint = mirrorPalette?.primaryInk ?: MobileDesign.Ink
+    val secondaryIconTint = mirrorPalette?.secondaryInk ?: MobileDesign.Muted
+    val headerBgModifier = if (mirrorPalette != null) {
+        Modifier.background(mirrorPalette.headerBackground)
+    } else {
+        Modifier.background(
+            Brush.verticalGradient(
+                listOf(MobileDesign.Canvas.copy(alpha = 0.98f), MobileDesign.Canvas.copy(alpha = 0.88f)),
+            ),
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            // A frosted approximation: a near-white gradient with the page showing
-            // through, since Compose has no system glass material.
-            .background(
-                Brush.verticalGradient(
-                    listOf(MobileDesign.Canvas.copy(alpha = 0.98f), MobileDesign.Canvas.copy(alpha = 0.88f)),
-                ),
-            )
+            .then(headerBgModifier)
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (onBack != null) {
             Box(
-                modifier = Modifier.size(44.dp).shadow(3.dp, CircleShape).background(MobileDesign.Canvas, CircleShape).border(0.5.dp, MobileDesign.Line, CircleShape).clip(CircleShape).clickable(onClick = onBack).testTag("chat.back"),
+                modifier = Modifier.size(44.dp).shadow(3.dp, CircleShape).background(buttonFill, CircleShape).border(0.5.dp, buttonBorder, CircleShape).clip(CircleShape).clickable(onClick = onBack).testTag("chat.back"),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ChevronLeft, contentDescription = stringResource(R.string.common_back), tint = MobileDesign.Ink, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.ChevronLeft, contentDescription = stringResource(R.string.common_back), tint = iconTint, modifier = Modifier.size(22.dp))
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = MobileDesign.Ink, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = titleColor, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (models.isNotEmpty()) {
                 // The model is switched from the subtitle itself, as on the iPhone.
                 ModelMenu(
@@ -496,9 +657,30 @@ fun ConversationHeader(
                     enabled = canSwitchModel,
                     onPick = onSwitchModel,
                     label = subtitle,
+                    textColor = subtitleColor,
                 )
             } else if (subtitle.isNotEmpty()) {
-                Text(subtitle, color = MobileDesign.Muted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = subtitleColor, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (canMirrorTerminal && onToggleMirror != null) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .shadow(3.dp, CircleShape)
+                    .background(buttonFill, CircleShape)
+                    .border(0.5.dp, buttonBorder, CircleShape)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleMirror)
+                    .testTag("chat.terminal_mirror"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (mirrorOpen) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Terminal,
+                    contentDescription = stringResource(if (mirrorOpen) R.string.mirror_close else R.string.mirror_open),
+                    tint = if (mirrorOpen) (mirrorPalette?.accentInk ?: MobileDesign.Accent) else iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
         Box {
@@ -506,12 +688,12 @@ fun ConversationHeader(
             Icon(
                 Icons.Rounded.MoreVert,
                 contentDescription = stringResource(R.string.common_more),
-                tint = MobileDesign.Muted,
+                tint = secondaryIconTint,
                 modifier = Modifier
                     .size(44.dp)
                     .shadow(3.dp, CircleShape)
-                    .background(MobileDesign.Canvas, CircleShape)
-                    .border(0.5.dp, MobileDesign.Line, CircleShape)
+                    .background(buttonFill, CircleShape)
+                    .border(0.5.dp, buttonBorder, CircleShape)
                     .clip(CircleShape)
                     .clickable { open = true }
                     .padding(11.dp)

@@ -315,7 +315,7 @@ private actor FixtureTerminalProvider: TerminalProvider {
         }
         let vt = renderVT()
         return TerminalSnapshot(providerID: providerID, spaceID: spaceID, terminalID: self.terminalID,
-                                revision: "fixture-\(revision)", columns: 80, rows: 26,
+                                revision: "fixture-\(revision)", columns: 120, rows: 28,
                                 format: "vt", text: "", vt: Data(vt.utf8), truncated: false)
     }
 
@@ -337,33 +337,37 @@ private actor FixtureTerminalProvider: TerminalProvider {
     }
 
     private func renderVT() -> String {
-        let rule = "\u{1b}[0m\u{1b}[38;2;60;64;67m" + String(repeating: "─", count: 80) + "\u{1b}[0m"
+        let rule = "\u{1b}[0m\u{1b}[38;2;60;64;67m" + String(repeating: "─", count: 120) + "\u{1b}[0m"
+        let claudeTop = "\u{1b}[0m\u{1b}[38;2;95;99;104m╭" + String(repeating: "─", count: 118) + "╮\u{1b}[0m"
+        let claudeBot = "\u{1b}[0m\u{1b}[38;2;95;99;104m╰" + String(repeating: "─", count: 118) + "╯\u{1b}[0m"
         let recent = inputHistory.isEmpty ? "  \u{1b}[38;2;154;160;166m(等待手机端输入按键或中文…)\u{1b}[0m" :
             inputHistory.enumerated().map { idx, item in
                 "  \u{1b}[38;2;129;201;149m[\(idx + 1)]\u{1b}[0m \u{1b}[38;2;232;234;237m\(item)\u{1b}[0m"
             }.joined(separator: "\r\n")
         let lines: [String] = [
-            "\u{1b}[2J\u{1b}[H\u{1b}[?2004h",
             "  \u{1b}[1;38;2;138;180;248mAntigravity TUI\u{1b}[0m  \u{1b}[38;2;154;160;166m~/projects/cmux-remote\u{1b}[0m  \u{1b}[38;2;129;201;149m● libghostty-vt 1.0.2\u{1b}[0m",
             rule,
-            "\u{1b}[1;38;2;138;180;248m> 测试移动端 TUI 实时镜像渲染与双键盘交互\u{1b}[0m",
+            "\u{1b}[1;38;2;138;180;248m> 测试移动端 TUI 自适应重排、主题切换与双键盘交互（桌面原始宽度 120 列）\u{1b}[0m",
             "",
             "\u{1b}[38;2;249;171;0m● Ran\u{1b}[0m \u{1b}[38;2;232;234;237mswift test --filter GhosttyTerminalEngineTests\u{1b}[0m",
-            "  \u{1b}[38;2;129;201;149m✔ 6 tests passed\u{1b}[0m \u{1b}[38;2;154;160;166m(colors · CJK wide chars · cursor · bracketed paste)\u{1b}[0m",
+            "  \u{1b}[38;2;129;201;149m✔ 6 tests passed\u{1b}[0m \u{1b}[38;2;154;160;166m(colors · CJK wide chars · cursor · mobile reflow)\u{1b}[0m",
             "",
-            "  \u{1b}[1;38;2;232;234;237m状态面板:\u{1b}[0m  \u{1b}[48;2;32;60;103;38;2;139;180;255m 终端模式 VT \u{1b}[0m  \u{1b}[48;2;30;68;46;38;2;129;201;149m 实时镜像 \u{1b}[0m  \u{1b}[3;38;2;189;193;198m80×26 TrueColor\u{1b}[0m",
+            "  \u{1b}[1;38;2;232;234;237m状态面板:\u{1b}[0m  \u{1b}[48;2;32;60;103;38;2;139;180;255m 终端模式 VT \u{1b}[0m  \u{1b}[48;2;30;68;46;38;2;129;201;149m 实时镜像 \u{1b}[0m  \u{1b}[3;38;2;189;193;198m120×28 TrueColor\u{1b}[0m",
+            "",
+            claudeTop,
+            "\u{1b}[38;2;95;99;104m│\u{1b}[0m \u{1b}[36m❯\u{1b}[0m Claude Code 风格圆角输入框在手机上自动适配宽度与清晰字号" + String(repeating: " ", count: 55) + "\u{1b}[38;2;95;99;104m│\u{1b}[0m",
+            claudeBot,
             "",
             "  \u{1b}[1;38;2;249;171;0m最近收到的按键序列:\u{1b}[0m",
             recent,
             "",
-            "",
             rule,
             "\u{1b}[38;2;138;180;248m>\u{1b}[0m \u{1b}[38;2;154;160;166mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\u{1b}[0m",
             rule,
-            "\u{1b}[38;2;154;160;166m? for shortcuts\u{1b}[34C\u{1b}[38;2;249;171;0mauto\u{1b}[38;2;154;160;166m · Gemini 4 Neon · high\u{1b}[0m",
-            "\u{1b}[16;3H\u{1b}[?25h"
+            "\u{1b}[38;2;154;160;166m? for shortcuts" + String(repeating: " ", count: 78) + "\u{1b}[38;2;249;171;0mauto\u{1b}[38;2;154;160;166m · Gemini 4 Neon · high\u{1b}[0m",
+            "\u{1b}[18;3H\u{1b}[?25h"
         ]
-        return lines.joined(separator: "\r\n")
+        return "\u{1b}[2J\u{1b}[H\u{1b}[?2004h" + lines.joined(separator: "\r\n")
     }
 
     private static func describe(_ text: String) -> String {

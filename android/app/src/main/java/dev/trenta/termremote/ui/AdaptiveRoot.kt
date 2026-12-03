@@ -65,6 +65,9 @@ fun TermRemoteApp(viewModel: TermRemoteViewModel) {
     val shell by viewModel.shell.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val terminal by viewModel.terminal.collectAsStateWithLifecycle()
+    val mirrorOpen by viewModel.mirrorOpen.collectAsStateWithLifecycle()
+    val mirrorState by viewModel.mirrorState.collectAsStateWithLifecycle()
+    val mirrorSettings by viewModel.mirrorSettings.collectAsStateWithLifecycle()
     val hinge = rememberHingeState()
     val browserCollapsed by viewModel.browserCollapsed.collectAsStateWithLifecycle()
     val feedOpen by viewModel.feedOpen.collectAsStateWithLifecycle()
@@ -308,13 +311,28 @@ fun TermRemoteApp(viewModel: TermRemoteViewModel) {
                 pendingSend = pendingOperation != null,
                 onCheckPending = viewModel::checkPendingSend,
                 onAcknowledgePending = viewModel::acknowledgePendingSend,
+                canMirrorTerminal = viewModel.canMirrorConversation(),
+                mirrorOpen = mirrorOpen,
+                mirrorState = mirrorState,
+                mirrorSettings = mirrorSettings,
+                onToggleMirror = viewModel::toggleConversationMirror,
+                onMirrorSettingsChange = viewModel::updateMirrorSettings,
+                onMirrorVirtualKey = viewModel::sendMirrorVirtualKey,
+                onMirrorCommittedText = viewModel::sendMirrorCommittedText,
+                onMirrorPaste = viewModel::pasteMirrorText,
+                onMirrorRefresh = viewModel::refreshMirror,
             )
         } else {
             DetailPane(conversation = null, modifier = paneModifier, viewModel = viewModel)
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(MobileDesign.Canvas)) {
+    val rootCanvas = if (mirrorOpen && conversation != null) {
+        mirrorSettings.theme.background.toColor()
+    } else {
+        MobileDesign.Canvas
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(rootCanvas)) {
         val layout = remember(maxWidth, maxHeight, hinge) {
             PaneLayoutPolicy.compute(maxWidth.value, maxHeight.value, hinge)
         }

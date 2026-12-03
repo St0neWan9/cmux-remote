@@ -294,6 +294,16 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     private val _terminal = MutableStateFlow<TerminalUi?>(null)
     val terminal: StateFlow<TerminalUi?> = _terminal.asStateFlow()
     private var terminalPoll: Job? = null
+    private val mirrorPrefs = dev.trenta.termremote.terminal.TerminalMirrorPreferences(application)
+    private val _mirrorSettings = MutableStateFlow(mirrorPrefs.load())
+    val mirrorSettings: StateFlow<dev.trenta.termremote.terminal.TerminalMirrorSettings> = _mirrorSettings.asStateFlow()
+    private val _mirrorOpen = MutableStateFlow(false)
+    val mirrorOpen: StateFlow<Boolean> = _mirrorOpen.asStateFlow()
+    private val mirrorController = dev.trenta.termremote.terminal.TerminalMirrorController(
+        scope = viewModelScope,
+        initialTheme = _mirrorSettings.value.theme,
+    )
+    val mirrorState: StateFlow<dev.trenta.termremote.terminal.TerminalMirrorState> = mirrorController.state
     /** The open conversation's identity: one Mac plus one session id. */
     private val _selectedKey = MutableStateFlow<String?>(null)
     val selectedKey: StateFlow<String?> = _selectedKey.asStateFlow()
@@ -585,6 +595,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         }
         lives.remove(id)?.stop()
         hosts.removeAll { it.id == id }
+        closeConversationMirror()
         _conversation.value = null
         openHostID = null
         if (hosts.isEmpty()) {
@@ -843,6 +854,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         hosts.clear()
         repository = null
         _connection.value = null
+        closeConversationMirror()
         _conversation.value = null
         _selectedKey.value = null
         _models.value = emptyList()
@@ -2040,6 +2052,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         val scope = storeScope(current.connection)
         // An unknown-outcome send belongs to one host and one conversation.
         _pendingOperation.value = prefs.getString(pendingKey(scope, session.id), null)
+        closeConversationMirror()
         _conversation.value = ConversationUi(session = session, messages = emptyList())
         viewModelScope.launch {
             // What was read last is shown whole, before any round trip; the read
@@ -2305,6 +2318,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         openRefreshJob?.cancel()
         openRefreshJob = null
         openRefreshPending = false
+        closeConversationMirror()
         _conversation.value = null
         terminalPoll?.cancel(); terminalPoll = null; _terminal.value = null
         _selectedKey.value = null
@@ -2321,6 +2335,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         val host = hosts.firstOrNull { it.repository === current }
         openHostID = host?.id
         _selectedKey.value = host?.let { it.id + ":" + session.id }
+        closeConversationMirror()
         _conversation.value = null
         _pendingOperation.value = null
         terminalPoll?.cancel()
@@ -2371,6 +2386,70 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         _terminal.value = null
         _selectedKey.value = null
         openHostID = null
+    }
+
+    /** Whether the open conversation has a live backing terminal and this device can read it. */
+    fun canMirrorConversation(): Boolean {
+        val session = _conversation.value?.session ?: return false
+        return session.surfaceID != null &&
+            session.state != "ended" &&
+            allows(dev.trenta.termremote.protocol.ClientCapability.TerminalRead)
+    }
+
+    fun toggleConversationMirror() {
+        if (_mirrorOpen.value) {
+            closeConversationMirror()
+            return
+        }
+        val session = _conversation.value?.session ?: return
+        val surfaceID = session.surfaceID ?: return
+        val repo = openHost()?.repository ?: repository ?: return
+        if (!canMirrorConversation()) return
+        val allowsInput = allows(dev.trenta.termremote.protocol.ClientCapability.TerminalInput) &&
+            session.state != "ended"
+        _mirrorOpen.value = true
+        mirrorController.start(
+            allowsInput = allowsInput,
+            theme = _mirrorSettings.value.theme,
+            fetchScreen = { repo.terminalScreen(surfaceID) },
+            sendInput = { payload -> repo.terminalInput(surfaceID, payload, submit = false) },
+        )
+    }
+
+    fun closeConversationMirror() {
+        if (_mirrorOpen.value) _mirrorOpen.value = false
+        mirrorController.stop()
+    }
+
+    fun updateMirrorSettings(next: dev.trenta.termremote.terminal.TerminalMirrorSettings) {
+        val themeChanged = next.theme.id != _mirrorSettings.value.theme.id
+        _mirrorSettings.value = next
+        mirrorPrefs.save(next)
+        if (themeChanged) {
+            mirrorController.applyTheme(next.theme)
+        }
+    }
+
+    fun sendMirrorVirtualKey(
+        key: dev.trenta.termremote.terminal.TerminalVirtualKey,
+        modifiers: dev.trenta.termremote.terminal.TerminalModifiers,
+    ) {
+        mirrorController.sendVirtualKey(key, modifiers)
+    }
+
+    fun sendMirrorCommittedText(
+        text: String,
+        modifiers: dev.trenta.termremote.terminal.TerminalModifiers,
+    ) {
+        mirrorController.sendCommittedText(text, modifiers)
+    }
+
+    fun pasteMirrorText(text: String) {
+        mirrorController.pasteText(text)
+    }
+
+    fun refreshMirror() {
+        mirrorController.refreshNow()
     }
 
     fun openFeed() = openFeed(hostID = null)

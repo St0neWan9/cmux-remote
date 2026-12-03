@@ -2,11 +2,17 @@ import SwiftUI
 import UIKit
 import TermRemoteGhostty
 
-/// Renders a `libghostty-vt` frame inside a pinch-zoomable, 2D-scrollable native viewport.
+/// Renders a `libghostty-vt` frame inside a native viewport supporting both adaptive mobile reflow
+/// and pinch-zoomable 2D desktop grid viewing.
 struct GhosttyTerminalCanvasView: UIViewRepresentable {
     let frame: GhosttyTerminalFrame?
     let revision: Int
+    let fallbackBackground: GhosttyRGB
+    let isDark: Bool
+    let fontSize: CGFloat
+    let reflowMode: Bool
     @Binding var fitToWidth: Bool
+    var onViewportColumnsChanged: ((Int) -> Void)?
     var onTap: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -23,24 +29,27 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
         container.onSingleTap = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onTap?()
         }
+        container.onViewportColumnsChanged = { [weak coordinator = context.coordinator] cols in
+            coordinator?.parent.onViewportColumnsChanged?(cols)
+        }
         return container
     }
 
     func updateUIView(_ uiView: GhosttyTerminalScrollContainer, context: Context) {
         context.coordinator.parent = self
         context.coordinator.activeContainer = uiView
-        if let frame {
-            let bg = UIColor(
-                red: CGFloat(frame.defaultBackground.r) / 255.0,
-                green: CGFloat(frame.defaultBackground.g) / 255.0,
-                blue: CGFloat(frame.defaultBackground.b) / 255.0,
-                alpha: 1.0
-            )
-            uiView.backgroundColor = bg
-            uiView.scrollView.backgroundColor = bg
-            uiView.gridView.update(frame: frame, revision: revision)
-        }
-        uiView.syncZoom(fitToWidth: fitToWidth, animated: false)
+        let bgRGB = frame?.defaultBackground ?? fallbackBackground
+        let bg = UIColor(
+            red: CGFloat(bgRGB.r) / 255.0,
+            green: CGFloat(bgRGB.g) / 255.0,
+            blue: CGFloat(bgRGB.b) / 255.0,
+            alpha: 1.0
+        )
+        uiView.backgroundColor = bg
+        uiView.scrollView.backgroundColor = bg
+        uiView.scrollView.indicatorStyle = isDark ? .white : .black
+        uiView.gridView.update(frame: frame, revision: revision, fallbackBackground: fallbackBackground, fontSize: fontSize)
+        uiView.syncZoom(fitToWidth: fitToWidth, reflowMode: reflowMode, fontSize: fontSize, animated: false)
     }
 
     @MainActor
@@ -53,7 +62,8 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-            (scrollView.superview as? GhosttyTerminalScrollContainer)?.gridView
+            guard !parent.reflowMode else { return nil }
+            return (scrollView.superview as? GhosttyTerminalScrollContainer)?.gridView
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -61,7 +71,8 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            guard let container = scrollView.superview as? GhosttyTerminalScrollContainer else { return }
+            guard !parent.reflowMode,
+                  let container = scrollView.superview as? GhosttyTerminalScrollContainer else { return }
             let nearFit = abs(scale - container.computedFitScale) < 0.04
             if parent.fitToWidth != nearFit {
                 parent.fitToWidth = nearFit
@@ -69,6 +80,7 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
         }
 
         func handleDoubleTap(at point: CGPoint) {
+            guard !parent.reflowMode else { return }
             let nextFit = !parent.fitToWidth
             parent.fitToWidth = nextFit
             activeContainer?.toggleZoom(fitToWidth: nextFit, around: point)

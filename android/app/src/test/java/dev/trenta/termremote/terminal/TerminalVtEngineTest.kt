@@ -1,0 +1,118 @@
+package dev.trenta.termremote.terminal
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+
+class TerminalVtEngineTest {
+    @Test
+    fun parsesAnsiTrueColorCjkAndThemes() {
+        val engine = TerminalVtEngine(columns = 60, rows = 8, theme = TerminalTheme.ghosttyDark)
+        val vt = "\u001b[2J\u001b[H" +
+            "\u001b[1;31mRed\u001b[0m " +
+            "\u001b[38;2;232;234;237m中文测试\u001b[0m"
+        engine.feed(vt.toByteArray(StandardCharsets.UTF_8))
+
+        val darkFrame = engine.snapshot()
+        assertEquals("R", darkFrame.cells[0].text)
+        assertTrue(darkFrame.cells[0].isBold)
+        assertEquals(TerminalTheme.ghosttyDark.ansiPalette[1], darkFrame.cells[0].fg)
+
+        // CJK wide char at col 4 occupies width 2 + trailing spacer 0
+        assertEquals("中", darkFrame.cells[4].text)
+        assertEquals(2, darkFrame.cells[4].width)
+        assertEquals(0, darkFrame.cells[5].width)
+        assertEquals(TerminalRgb(232, 234, 237), darkFrame.cells[4].fg)
+
+        // Live theme switch updates default bg and ANSI 16 palette immediately
+        engine.setTheme(TerminalTheme.paperLight)
+        val lightFrame = engine.snapshot()
+        assertEquals(TerminalTheme.paperLight.background, lightFrame.defaultBg)
+        assertEquals(TerminalTheme.paperLight.ansiPalette[1], lightFrame.cells[0].fg)
+        assertNotEquals(darkFrame.cells[0].fg, lightFrame.cells[0].fg)
+    }
+
+    @Test
+    fun adaptsDarkModeTrueColorForLightThemes() {
+        val lightBg = TerminalTheme.paperLight.background
+        val paleWhiteText = TerminalRgb(0xE8EAED)
+        assertTrue(paleWhiteText.contrastRatio(lightBg) < 1.5)
+
+        val adapted = paleWhiteText.adjustedForContrast(lightBg, minimumRatio = 4.2)
+        assertTrue(
+            "Adapted contrast should be >= 4.2, got ${adapted.contrastRatio(lightBg)}",
+            adapted.contrastRatio(lightBg) >= 4.2,
+        )
+    }
+
+    @Test
+    fun reflowsAntigravityAndClaudeCodeLayoutsForMobile() {
+        val engine = TerminalVtEngine(columns = 120, rows = 14, theme = TerminalTheme.ghosttyDark)
+        val rule = "─".repeat(120)
+        val boxTop = "╭" + "─".repeat(118) + "╮"
+        val boxBody = "│ ❯ Claude Code 圆角输入框测试" + " ".repeat(87) + "│"
+        val boxBottom = "╰" + "─".repeat(118) + "╯"
+        val statusBar = "? for shortcuts" + " ".repeat(75) + "auto · Gemini 4 Neon · high"
+
+        val vt = "\u001b[2J\u001b[H" + listOf(
+            rule,
+            boxTop,
+            boxBody,
+            boxBottom,
+            "> Auto mode: edits & safe commands auto-approved",
+            rule,
+            statusBar,
+        ).joinToString("\r\n") + "\u001b[5;3H"
+
+        engine.feed(vt.toByteArray(StandardCharsets.UTF_8))
+        val raw = engine.snapshot()
+        val reflowed = TerminalMobileReflow().reflow(raw, targetColumns = 44)
+
+        assertEquals(44, reflowed.columns)
+        assertTrue(reflowed.rows <= 12)
+
+        fun rowText(rowIndex: Int): String =
+            (0 until reflowed.columns).joinToString("") { c ->
+                val cell = reflowed.cells[rowIndex * reflowed.columns + c]
+                if (cell.width == 0) "" else cell.text.ifEmpty { " " }
+            }.trimEnd()
+
+        // Row 0: divider resized cleanly to 44 chars
+        assertEquals("─".repeat(44), rowText(0))
+        // Row 1: Claude Code box top border resized cleanly to 44 chars
+        assertEquals("╭" + "─".repeat(42) + "╮", rowText(1))
+        // Row 2: box interior without far-right padded vertical bar
+        assertTrue(rowText(2).contains("Claude Code"))
+        assertFalse(rowText(2).endsWith("│"))
+        // Row 3: Claude Code box bottom border resized cleanly to 44 chars
+        assertEquals("╰" + "─".repeat(42) + "╯", rowText(3))
+
+        // Split status bar compacted into tidy lines containing both halves
+        val allText = (0 until reflowed.rows).joinToString("\n") { rowText(it) }
+        assertTrue(allText.contains("? for shortcuts"))
+        assertTrue(allText.contains("auto · Gemini 4 Neon · high"))
+
+        // Cursor preserved on the composer row
+        assertEquals(2, reflowed.cursorX)
+        assertEquals(4, reflowed.cursorY)
+    }
+
+    @Test
+    fun encodesPcKeysAppCursorAndBracketedPaste() {
+        val engine = TerminalVtEngine(columns = 80, rows = 24)
+        assertEquals("\u001b[A", engine.encodeKey(TerminalVirtualKey.ARROW_UP))
+        assertEquals("\u001bOQ", engine.encodeKey(TerminalVirtualKey.F2))
+        assertEquals("\u0003", engine.encodeKey(TerminalVirtualKey.C, TerminalModifiers(control = true)))
+        assertEquals("\u001b[Z", engine.encodeKey(TerminalVirtualKey.TAB, TerminalModifiers(shift = true)))
+
+        // Enable DECCKM (?1h) and bracketed paste (?2004h)
+        engine.feed("\u001b[?1h\u001b[?2004h".toByteArray(StandardCharsets.UTF_8))
+        assertTrue(engine.applicationCursorKeys)
+        assertTrue(engine.bracketedPasteEnabled)
+        assertEquals("\u001bOA", engine.encodeKey(TerminalVirtualKey.ARROW_UP))
+        assertEquals("\u001b[200~hello\u001b[201~", engine.encodePaste("hello"))
+    }
+}

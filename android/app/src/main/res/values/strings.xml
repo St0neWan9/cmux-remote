@@ -469,4 +469,23 @@
     <string name="quota_codex_empty">No Codex session files with quota data found yet.</string>
     <string name="quota_resets_at">Resets %1$s</string>
     <string name="quota_resets_at_countdown">Resets %1$s (in %2$s)</string>
+    <string name="mirror_open">Terminal mirror</string>
+    <string name="mirror_close">Back to chat</string>
+    <string name="mirror_loading">Connecting to terminal…</string>
+    <string name="mirror_read_only">Read-only</string>
+    <string name="mirror_keyboard_ime">IME</string>
+    <string name="mirror_keyboard_pc">PC Keys</string>
+    <string name="mirror_keyboard_hide">Hide keyboard</string>
+    <string name="mirror_ime_placeholder">Type with system keyboard…</string>
+    <string name="mirror_paste">Paste</string>
+    <string name="mirror_zoom_fit">Fit to width</string>
+    <string name="mirror_zoom_actual">Actual size</string>
+    <string name="mirror_key_enter">Return</string>
+    <string name="mirror_theme">Terminal theme</string>
+    <string name="mirror_theme_dark_section">Dark Themes</string>
+    <string name="mirror_theme_light_section">Light Themes</string>
+    <string name="mirror_font_size_section">Font Size</string>
+    <string name="mirror_layout_reflow">Mobile Reflow</string>
+    <string name="mirror_layout_raw">Desktop Grid</string>
+    <string name="mirror_header_reveal">Show header</string>
 </resources>

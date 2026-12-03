@@ -32,14 +32,14 @@ final class MobileTerminalMirrorUITests: XCTestCase {
                           "Mirror toggle must align vertically with the top-right menu button.")
         saveScreenshot(app, to: stateDir, name: "01-conversation-header.png")
 
-        // 3. Switch to live terminal mirror mode and verify `libghostty` frame loads (80×26).
+        // 3. Switch to live terminal mirror mode and verify `libghostty` frame loads (120×28) with dark header.
         mirrorToggle.tap()
         let mirrorContainer = app.otherElements["mirror.container"]
         XCTAssertTrue(mirrorContainer.waitForExistence(timeout: 6), "Terminal mirror container did not appear.")
-        let sizeBadge = app.staticTexts["80×26"]
-        XCTAssertTrue(sizeBadge.waitForExistence(timeout: 8), "Expected 80×26 libghostty frame dimensions.")
+        let sizeBadge = app.staticTexts["120×28"]
+        XCTAssertTrue(sizeBadge.waitForExistence(timeout: 8), "Expected 120×28 libghostty frame dimensions.")
         Thread.sleep(forTimeInterval: 0.4)
-        saveScreenshot(app, to: stateDir, name: "02-mirror-initial.png")
+        saveScreenshot(app, to: stateDir, name: "02-mirror-initial-dark-reflow.png")
 
         // 4. Open full PC keyboard and inspect layout.
         let pcButton = app.buttons["mirror.keyboard.pc"]
@@ -86,12 +86,24 @@ final class MobileTerminalMirrorUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         saveScreenshot(app, to: stateDir, name: "06-mirror-ime-keyboard.png")
 
-        // 9. Collapse keyboard, toggle zoom 1:1, and return cleanly to conversation view.
+        // 9. Collapse keyboard, switch to Catppuccin Latte light theme, verify light theme + auto-hidden header reveal.
         let hideButton = app.buttons["mirror.keyboard.hide"]
         if hideButton.exists { hideButton.tap() }
-        app.buttons["mirror.zoom"].tap()
-        Thread.sleep(forTimeInterval: 0.3)
-        saveScreenshot(app, to: stateDir, name: "07-mirror-zoom-actual.png")
+        let themeButton = app.buttons["mirror.theme"]
+        XCTAssertTrue(themeButton.waitForExistence(timeout: 3), "Theme menu button missing.")
+        themeButton.tap()
+        let latteOption = app.buttons["Catppuccin Latte"]
+        XCTAssertTrue(latteOption.waitForExistence(timeout: 3), "Catppuccin Latte theme option missing.")
+        latteOption.tap()
+        Thread.sleep(forTimeInterval: 0.4)
+        saveScreenshot(app, to: stateDir, name: "07-mirror-light-theme-reflow.png")
+
+        // Switch back to Ghostty Dark so simulator defaults stay clean, then reveal header and return.
+        let revealPill = app.buttons["mirror.header.reveal"]
+        XCTAssertTrue(revealPill.waitForExistence(timeout: 4), "Reveal pill missing when header auto-hid.")
+        revealPill.tap()
+        XCTAssertTrue(mirrorToggle.waitForExistence(timeout: 4), "Header did not reappear after tapping reveal pill.")
+        saveScreenshot(app, to: stateDir, name: "08-mirror-light-header-revealed.png")
         mirrorToggle.tap()
         XCTAssertFalse(mirrorContainer.waitForExistence(timeout: 2), "Mirror did not close when toggling back.")
     }

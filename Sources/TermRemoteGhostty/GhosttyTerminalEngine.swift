@@ -16,16 +16,34 @@ public final class GhosttyTerminalEngine {
     private var graphemeBuffer = [UInt8](repeating: 0, count: 64)
     private var currentCols: Int
     private var currentRows: Int
-    private let defaultForeground: GhosttyRGB
-    private let defaultBackground: GhosttyRGB
-    private let defaultCursor: GhosttyRGB
+    private var defaultForeground: GhosttyRGB
+    private var defaultBackground: GhosttyRGB
+    private var defaultCursor: GhosttyRGB
+    private var ansiPalette: [GhosttyRGB]
+    private var basePalette: [GhosttyColorRgb] = []
+
+    public convenience init(
+        columns: Int = 80,
+        rows: Int = 24,
+        theme: GhosttyTerminalTheme
+    ) throws {
+        try self.init(
+            columns: columns,
+            rows: rows,
+            foreground: theme.foreground,
+            background: theme.background,
+            cursor: theme.cursor,
+            ansiPalette: theme.ansiPalette
+        )
+    }
 
     public init(
         columns: Int = 80,
         rows: Int = 24,
         foreground: GhosttyRGB = .defaultForeground,
         background: GhosttyRGB = .defaultBackground,
-        cursor: GhosttyRGB = .defaultCursor
+        cursor: GhosttyRGB = .defaultCursor,
+        ansiPalette: [GhosttyRGB] = GhosttyTerminalTheme.defaultTheme.ansiPalette
     ) throws {
         let cols = Self.clampColumns(columns)
         let rws = Self.clampRows(rows)
@@ -34,6 +52,7 @@ public final class GhosttyTerminalEngine {
         self.defaultForeground = foreground
         self.defaultBackground = background
         self.defaultCursor = cursor
+        self.ansiPalette = ansiPalette
 
         var term: GhosttyTerminal?
         let termRes = ghostty_terminal_new(nil, &term, UInt16(cols), UInt16(rws))
@@ -90,8 +109,21 @@ public final class GhosttyTerminalEngine {
         }
         self.keyEncoder = encoder
 
+        self.basePalette = Self.readDefaultPalette(from: term)
         applyDefaultColors()
         syncKeyEncoder()
+    }
+
+    /// Applies a new terminal theme (foreground, background, cursor, and 16-color ANSI palette)
+    /// and returns a refreshed frame using the current terminal screen contents.
+    @discardableResult
+    public func setTheme(_ theme: GhosttyTerminalTheme) -> GhosttyTerminalFrame {
+        self.defaultForeground = theme.foreground
+        self.defaultBackground = theme.background
+        self.defaultCursor = theme.cursor
+        self.ansiPalette = theme.ansiPalette
+        applyDefaultColors()
+        return captureFrame()
     }
 
     deinit {
@@ -250,6 +282,26 @@ public final class GhosttyTerminalEngine {
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg)
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg)
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cur)
+        if basePalette.count == 256, ansiPalette.count >= 16 {
+            var full = basePalette
+            for i in 0..<16 {
+                let c = ansiPalette[i]
+                full[i] = GhosttyColorRgb(r: c.r, g: c.g, b: c.b)
+            }
+            full.withUnsafeMutableBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, base)
+            }
+        }
+    }
+
+    private static func readDefaultPalette(from terminal: GhosttyTerminal) -> [GhosttyColorRgb] {
+        var palette = [GhosttyColorRgb](repeating: GhosttyColorRgb(r: 0, g: 0, b: 0), count: 256)
+        let ok = palette.withUnsafeMutableBufferPointer { buf -> Bool in
+            guard let base = buf.baseAddress else { return false }
+            return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, base) == GHOSTTY_SUCCESS
+        }
+        return ok ? palette : []
     }
 
     private func syncKeyEncoder() {

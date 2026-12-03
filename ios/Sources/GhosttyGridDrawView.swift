@@ -5,38 +5,53 @@ import TermRemoteGhostty
 final class GhosttyGridDrawView: UIView {
     private var terminalFrame: GhosttyTerminalFrame?
     private var renderedRevision = -1
+    private var fallbackBackground: GhosttyRGB = .defaultBackground
+    private var currentFontSize: CGFloat = 14.0
 
-    private let regularFont: UIFont
-    private let boldFont: UIFont
-    private let italicFont: UIFont
-    private let boldItalicFont: UIFont
-    private let cellWidth: CGFloat
-    private let cellHeight: CGFloat
-    private let horizontalPadding: CGFloat = 6
-    private let verticalPadding: CGFloat = 6
+    private var regularFont: UIFont
+    private var boldFont: UIFont
+    private var italicFont: UIFont
+    private var boldItalicFont: UIFont
+    private(set) var cellWidth: CGFloat
+    private(set) var cellHeight: CGFloat
+    static let horizontalPadding: CGFloat = 8
+    static let verticalPadding: CGFloat = 8
 
     var intrinsicGridSize: CGSize {
         let cols = max(1, terminalFrame?.columns ?? 80)
         let rows = max(1, terminalFrame?.rows ?? 24)
         return CGSize(
-            width: ceil(CGFloat(cols) * cellWidth + horizontalPadding * 2),
-            height: ceil(CGFloat(rows) * cellHeight + verticalPadding * 2)
+            width: ceil(CGFloat(cols) * cellWidth + Self.horizontalPadding * 2),
+            height: ceil(CGFloat(rows) * cellHeight + Self.verticalPadding * 2)
         )
     }
 
-    override init(frame: CGRect) {
-        let base = UIFont.monospacedSystemFont(ofSize: 13.0, weight: .regular)
-        let bold = UIFont.monospacedSystemFont(ofSize: 13.0, weight: .semibold)
+    static func metrics(forFontSize size: CGFloat) -> (regular: UIFont, bold: UIFont, italic: UIFont, boldItalic: UIFont, cellWidth: CGFloat, cellHeight: CGFloat) {
+        let clamped = min(max(size, 10.0), 22.0)
+        let base = UIFont.monospacedSystemFont(ofSize: clamped, weight: .regular)
+        let bold = UIFont.monospacedSystemFont(ofSize: clamped, weight: .semibold)
         let italicDesc = base.fontDescriptor.withSymbolicTraits([.traitItalic, .traitMonoSpace]) ?? base.fontDescriptor
         let boldItalicDesc = bold.fontDescriptor.withSymbolicTraits([.traitBold, .traitItalic, .traitMonoSpace]) ?? bold.fontDescriptor
-        self.regularFont = base
-        self.boldFont = bold
-        self.italicFont = UIFont(descriptor: italicDesc, size: 13.0)
-        self.boldItalicFont = UIFont(descriptor: boldItalicDesc, size: 13.0)
-
         let sample = ("M" as NSString).size(withAttributes: [.font: base])
-        self.cellWidth = max(6.5, ceil(sample.width * 2) / 2)
-        self.cellHeight = max(15.0, ceil(base.lineHeight + 1.0))
+        let cw = max(6.0, ceil(sample.width * 2) / 2)
+        let ch = max(14.0, ceil(base.lineHeight + 2.0))
+        return (base, bold, UIFont(descriptor: italicDesc, size: clamped), UIFont(descriptor: boldItalicDesc, size: clamped), cw, ch)
+    }
+
+    static func columnsFitting(viewportWidth: CGFloat, fontSize: CGFloat) -> Int {
+        let m = metrics(forFontSize: fontSize)
+        let usable = max(120, viewportWidth - horizontalPadding * 2 - 4)
+        return min(max(Int(floor(usable / m.cellWidth)), 24), 240)
+    }
+
+    override init(frame: CGRect) {
+        let m = Self.metrics(forFontSize: 14.0)
+        self.regularFont = m.regular
+        self.boldFont = m.bold
+        self.italicFont = m.italic
+        self.boldItalicFont = m.boldItalic
+        self.cellWidth = m.cellWidth
+        self.cellHeight = m.cellHeight
 
         super.init(frame: frame)
         isOpaque = true
@@ -47,17 +62,34 @@ final class GhosttyGridDrawView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func update(frame: GhosttyTerminalFrame, revision: Int) {
-        guard revision != renderedRevision else { return }
-        renderedRevision = revision
-        terminalFrame = frame
-        setNeedsDisplay()
+    func update(frame: GhosttyTerminalFrame?, revision: Int, fallbackBackground: GhosttyRGB, fontSize: CGFloat) {
+        let bgChanged = self.fallbackBackground != fallbackBackground
+        let fontChanged = abs(self.currentFontSize - fontSize) > 0.1
+        self.fallbackBackground = fallbackBackground
+        if fontChanged {
+            self.currentFontSize = fontSize
+            let m = Self.metrics(forFontSize: fontSize)
+            self.regularFont = m.regular
+            self.boldFont = m.bold
+            self.italicFont = m.italic
+            self.boldItalicFont = m.boldItalic
+            self.cellWidth = m.cellWidth
+            self.cellHeight = m.cellHeight
+        }
+        if let frame {
+            guard revision != renderedRevision || bgChanged || fontChanged else { return }
+            renderedRevision = revision
+            terminalFrame = frame
+            setNeedsDisplay()
+        } else if bgChanged || fontChanged {
+            setNeedsDisplay()
+        }
     }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         guard let frame = terminalFrame else {
-            UIColor(red: 0x14 / 255.0, green: 0x16 / 255.0, blue: 0x1B / 255.0, alpha: 1.0).setFill()
+            Self.uiColor(fallbackBackground).setFill()
             ctx.fill(rect)
             return
         }
@@ -69,6 +101,8 @@ final class GhosttyGridDrawView: UIView {
         let totalRows = frame.grid.count
         guard totalRows > 0 else { return }
 
+        let horizontalPadding = Self.horizontalPadding
+        let verticalPadding = Self.verticalPadding
         let firstRow = max(0, Int(floor((rect.minY - verticalPadding) / cellHeight)))
         let lastRow = min(totalRows - 1, Int(ceil((rect.maxY - verticalPadding) / cellHeight)))
         guard firstRow <= lastRow else { return }
@@ -119,8 +153,19 @@ final class GhosttyGridDrawView: UIView {
                 guard cell.width > 0 else { continue }
                 let x = horizontalPadding + CGFloat(col) * cellWidth
                 let spanWidth = CGFloat(cell.width) * cellWidth
-                let fgRGB = cell.isInverse ? cell.background : cell.foreground
-                let fgAlpha: CGFloat = cell.isFaint ? 0.55 : 1.0
+                let effectiveBgRGB: GhosttyRGB
+                if cell.isInverse {
+                    effectiveBgRGB = cell.foreground
+                } else if cell.hasExplicitBackground {
+                    effectiveBgRGB = cell.background
+                } else {
+                    effectiveBgRGB = frame.defaultBackground
+                }
+                let rawFgRGB = cell.isInverse ? cell.background : cell.foreground
+                let isBoxDrawing = Self.isBoxDrawingText(cell.text)
+                let minRatio: Double = isBoxDrawing ? 1.8 : (cell.isFaint ? 2.6 : 4.2)
+                let fgRGB = rawFgRGB.adjustedForContrast(against: effectiveBgRGB, minimumRatio: minRatio)
+                let fgAlpha: CGFloat = cell.isFaint ? 0.65 : 1.0
                 let fgColor = Self.uiColor(fgRGB, alpha: fgAlpha)
 
                 if !cell.isInvisible && !cell.text.isEmpty && cell.text != " " {
@@ -230,6 +275,11 @@ final class GhosttyGridDrawView: UIView {
             ctx.addLine(to: CGPoint(x: x + width, y: y))
             ctx.strokePath()
         }
+    }
+
+    private static func isBoxDrawingText(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        return text.unicodeScalars.allSatisfy { (0x2500...0x257F).contains($0.value) }
     }
 
     private static func uiColor(_ rgb: GhosttyRGB, alpha: CGFloat = 1.0) -> UIColor {

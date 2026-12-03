@@ -399,5 +399,13 @@
 "mirror.mod.off" = "Off";
 "mirror.mod.active" = "Active";
 "mirror.mod.locked" = "Locked";
+"mirror.theme" = "Terminal theme";
+"mirror.theme.dark_section" = "Dark themes";
+"mirror.theme.light_section" = "Light themes";
+"mirror.font_size.section" = "Font size";
+"mirror.layout.section" = "Layout";
+"mirror.layout.reflow" = "Mobile reflow";
+"mirror.layout.raw" = "Desktop grid";
+"mirror.header.show" = "Show top bar";
 "error.mirror_unsupported" = "This Bridge or terminal source does not support live terminal mirroring.";
 "error.terminal_not_found" = "This conversation's terminal is no longer running.";
