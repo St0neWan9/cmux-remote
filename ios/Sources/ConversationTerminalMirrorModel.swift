@@ -80,9 +80,9 @@ final class ConversationTerminalMirrorModel {
             }
             let delay: Duration
             if changed || fastFollowTicks > 0 {
-                delay = .milliseconds(180)
+                delay = .milliseconds(130)
             } else if quietTicks <= 2 {
-                delay = .milliseconds(350)
+                delay = .milliseconds(320)
             } else if quietTicks <= 4 {
                 delay = .milliseconds(650)
             } else {
@@ -194,7 +194,7 @@ final class ConversationTerminalMirrorModel {
             }
         }
         if !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(60))
+            try? await Task.sleep(for: .milliseconds(40))
             if !Task.isCancelled { _ = await fetchOnce() }
         }
     }

@@ -7,6 +7,7 @@ final class GhosttyGridDrawView: UIView {
     private var renderedRevision = -1
     private var fallbackBackground: GhosttyRGB = .defaultBackground
     private var currentFontSize: CGFloat = 14.0
+    private var composingText: String = ""
 
     private var regularFont: UIFont
     private var boldFont: UIFont
@@ -62,10 +63,18 @@ final class GhosttyGridDrawView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func update(frame: GhosttyTerminalFrame?, revision: Int, fallbackBackground: GhosttyRGB, fontSize: CGFloat) {
+    func update(
+        frame: GhosttyTerminalFrame?,
+        revision: Int,
+        fallbackBackground: GhosttyRGB,
+        fontSize: CGFloat,
+        composingText: String = ""
+    ) {
         let bgChanged = self.fallbackBackground != fallbackBackground
         let fontChanged = abs(self.currentFontSize - fontSize) > 0.1
+        let composingChanged = self.composingText != composingText
         self.fallbackBackground = fallbackBackground
+        self.composingText = composingText
         if fontChanged {
             self.currentFontSize = fontSize
             let m = Self.metrics(forFontSize: fontSize)
@@ -77,11 +86,11 @@ final class GhosttyGridDrawView: UIView {
             self.cellHeight = m.cellHeight
         }
         if let frame {
-            guard revision != renderedRevision || bgChanged || fontChanged else { return }
+            guard revision != renderedRevision || bgChanged || fontChanged || composingChanged else { return }
             renderedRevision = revision
             terminalFrame = frame
             setNeedsDisplay()
-        } else if bgChanged || fontChanged {
+        } else if bgChanged || fontChanged || composingChanged {
             setNeedsDisplay()
         }
     }
@@ -224,6 +233,62 @@ final class GhosttyGridDrawView: UIView {
                 ctx.fill(CGRect(x: x, y: y + cellHeight - 2.0, width: w, height: 2.0))
             }
         }
+
+        // Pass 4: Draw inline IME pre-edit text directly at the terminal cursor (Ghostty/iTerm2 style).
+        if !composingText.isEmpty, let anchor = resolvePreeditAnchor(in: frame),
+           anchor.row >= firstRow && anchor.row <= lastRow {
+            drawComposingPreedit(ctx: ctx, frame: frame, text: composingText, col: anchor.col, row: anchor.row)
+        }
+    }
+
+    private func resolvePreeditAnchor(in frame: GhosttyTerminalFrame) -> (col: Int, row: Int)? {
+        guard !frame.grid.isEmpty else { return nil }
+        if frame.cursorVisible, let cx = frame.cursorX, let cy = frame.cursorY,
+           cy >= 0, cy < frame.grid.count {
+            return (max(0, cx), cy)
+        }
+        // Ink/React TUIs (Claude Code / Antigravity) often hide the hardware cursor and draw an inverse cell.
+        let lowerBound = max(0, frame.grid.count - 12)
+        for rowIdx in stride(from: frame.grid.count - 1, through: lowerBound, by: -1) {
+            let row = frame.grid[rowIdx]
+            if let colIdx = row.firstIndex(where: { $0.isInverse && $0.width > 0 }) {
+                return (colIdx, rowIdx)
+            }
+        }
+        return (0, frame.grid.count - 1)
+    }
+
+    private func drawComposingPreedit(ctx: CGContext, frame: GhosttyTerminalFrame, text: String, col: Int, row: Int) {
+        let nsText = text as NSString
+        let fgRGB = frame.defaultForeground.adjustedForContrast(against: frame.defaultBackground, minimumRatio: 4.5)
+        let fgColor = Self.uiColor(fgRGB)
+        let accentColor = frame.defaultBackground.relativeLuminance < 0.35
+            ? UIColor(red: 0x3A / 255.0, green: 0x5A / 255.0, blue: 0x99 / 255.0, alpha: 0.94)
+            : UIColor(red: 0xDB / 255.0, green: 0xEA / 255.0, blue: 0xFE / 255.0, alpha: 0.96)
+        let underlineColor = frame.defaultBackground.relativeLuminance < 0.35
+            ? UIColor(red: 0x8B / 255.0, green: 0xB4 / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
+            : UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: regularFont,
+            .foregroundColor: fgColor
+        ]
+        let measured = nsText.size(withAttributes: attrs)
+        let padX: CGFloat = 3.0
+        let boxWidth = max(cellWidth, ceil(measured.width) + padX * 2)
+        let maxX = max(Self.horizontalPadding, bounds.width - Self.horizontalPadding - boxWidth)
+        let x = min(maxX, Self.horizontalPadding + CGFloat(col) * cellWidth)
+        let y = Self.verticalPadding + CGFloat(row) * cellHeight
+        let boxRect = CGRect(x: x, y: y, width: boxWidth, height: cellHeight)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        accentColor.setFill()
+        UIBezierPath(roundedRect: boxRect, cornerRadius: 3.0).fill()
+        nsText.draw(at: CGPoint(x: x + padX, y: y), withAttributes: attrs)
+
+        underlineColor.setFill()
+        ctx.fill(CGRect(x: x + 1, y: y + cellHeight - 2.0, width: boxWidth - 2, height: 1.8))
     }
 
     private func fontFor(bold: Bool, italic: Bool) -> UIFont {

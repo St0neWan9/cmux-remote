@@ -11,6 +11,8 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
     let isDark: Bool
     let fontSize: CGFloat
     let reflowMode: Bool
+    var composingText: String = ""
+    var scrollToBottomTrigger: Int = 0
     @Binding var fitToWidth: Bool
     var onViewportColumnsChanged: ((Int) -> Void)?
     var onTap: (() -> Void)?
@@ -48,14 +50,25 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
         uiView.backgroundColor = bg
         uiView.scrollView.backgroundColor = bg
         uiView.scrollView.indicatorStyle = isDark ? .white : .black
-        uiView.gridView.update(frame: frame, revision: revision, fallbackBackground: fallbackBackground, fontSize: fontSize)
+        uiView.gridView.update(
+            frame: frame,
+            revision: revision,
+            fallbackBackground: fallbackBackground,
+            fontSize: fontSize,
+            composingText: composingText
+        )
         uiView.syncZoom(fitToWidth: fitToWidth, reflowMode: reflowMode, fontSize: fontSize, animated: false)
+        if context.coordinator.lastScrollTrigger != scrollToBottomTrigger {
+            context.coordinator.lastScrollTrigger = scrollToBottomTrigger
+            uiView.revealBottom(animated: true)
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, UIScrollViewDelegate {
         var parent: GhosttyTerminalCanvasView
         weak var activeContainer: GhosttyTerminalScrollContainer?
+        var lastScrollTrigger = 0
 
         init(parent: GhosttyTerminalCanvasView) {
             self.parent = parent

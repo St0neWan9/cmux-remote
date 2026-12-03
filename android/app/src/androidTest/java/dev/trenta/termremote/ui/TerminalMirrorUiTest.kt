@@ -176,7 +176,13 @@ class TerminalMirrorUiTest {
 
         assertTrue("Expected F2, Ctrl+C, Up payloads", sentPayloads.containsAll(listOf("\u001bOQ", "\u0003", "\u001b[A")))
 
-        // 4. Switch to Paper Light theme via Theme menu
+        // 4. Switch to direct IME mode -> quick-key strip appears with no separate native input box
+        rule.onNodeWithTag("mirror.keyboard.ime").performClick()
+        rule.onNodeWithTag("mirror.ime_bar").assertIsDisplayed()
+        rule.onNodeWithTag("mirror.ime.input").assertDoesNotExist()
+        snap("04b-android-mirror-direct-ime")
+
+        // 5. Switch to Paper Light theme via Theme menu
         rule.onNodeWithTag("mirror.keyboard.hide").performClick()
         rule.onNodeWithTag("mirror.theme").performClick()
         rule.onNodeWithText("Paper Light").performClick()

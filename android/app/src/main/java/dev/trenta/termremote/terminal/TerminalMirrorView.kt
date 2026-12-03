@@ -20,14 +20,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.GridView
@@ -53,20 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,6 +103,9 @@ fun ConversationTerminalMirrorView(
     var modifiers by remember { mutableStateOf(TerminalModifierLatch()) }
     var fitToWidth by remember { mutableStateOf(true) }
     var viewportColumns by remember { mutableIntStateOf(44) }
+    var composingText by remember { mutableStateOf("") }
+    var imeFocusTrigger by remember { mutableIntStateOf(0) }
+    var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
 
     val displayedFrame = remember(state.rawFrame, settings.reflowEnabled, viewportColumns) {
         val raw = state.rawFrame ?: return@remember null
@@ -121,20 +113,29 @@ fun ConversationTerminalMirrorView(
     }
 
     LaunchedEffect(keyboardMode) {
-        if (keyboardMode != TerminalKeyboardMode.NONE && headerVisible) {
-            onHideHeader()
+        if (keyboardMode != TerminalKeyboardMode.NONE) {
+            if (headerVisible) onHideHeader()
+            scrollToBottomTrigger += 1
         }
         if (keyboardMode != TerminalKeyboardMode.IME) {
+            composingText = ""
             softwareKeyboard?.hide()
         }
     }
 
-    fun dispatchPcKey(key: TerminalVirtualKey) {
+    fun dispatchPcKey(key: TerminalVirtualKey, extraModifiers: TerminalModifiers = TerminalModifiers()) {
         val activeMods = modifiers.toModifiers()
-        onSendVirtualKey(key, activeMods)
+        val combined = TerminalModifiers(
+            shift = activeMods.shift || extraModifiers.shift,
+            control = activeMods.control || extraModifiers.control,
+            alt = activeMods.alt || extraModifiers.alt,
+            meta = activeMods.meta || extraModifiers.meta,
+        )
+        onSendVirtualKey(key, combined)
         if (!activeMods.isEmpty) {
             modifiers = modifiers.consumeOneShots()
         }
+        scrollToBottomTrigger += 1
     }
 
     Column(
@@ -149,20 +150,46 @@ fun ConversationTerminalMirrorView(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
+            if (state.allowsInput) {
+                TerminalDirectInputBridge(
+                    active = keyboardMode == TerminalKeyboardMode.IME && state.allowsInput,
+                    focusTrigger = imeFocusTrigger,
+                    onCommitText = { text ->
+                        val mods = modifiers.toModifiers()
+                        onSendCommittedText(text, mods)
+                        if (!mods.isEmpty) modifiers = modifiers.consumeOneShots()
+                        scrollToBottomTrigger += 1
+                    },
+                    onVirtualKey = { key, extraMods ->
+                        dispatchPcKey(key, extraMods)
+                    },
+                    onComposingTextChanged = { next ->
+                        if (composingText != next) composingText = next
+                    },
+                )
+            }
+
             TerminalMirrorCanvas(
                 frame = displayedFrame,
                 fallbackBackground = settings.theme.background,
                 fontSizeSp = settings.fontSizeSp,
                 reflowMode = settings.reflowEnabled,
                 fitToWidth = fitToWidth,
+                composingText = composingText,
+                scrollToBottomTrigger = scrollToBottomTrigger,
                 onViewportColumnsChanged = { cols ->
                     if (cols != viewportColumns) viewportColumns = cols
                 },
                 onTap = {
                     if (headerVisible) {
                         onHideHeader()
-                    } else if (keyboardMode == TerminalKeyboardMode.NONE && state.allowsInput) {
-                        keyboardMode = TerminalKeyboardMode.IME
+                    } else if (state.allowsInput) {
+                        if (keyboardMode == TerminalKeyboardMode.NONE) {
+                            keyboardMode = TerminalKeyboardMode.IME
+                        } else if (keyboardMode == TerminalKeyboardMode.IME) {
+                            imeFocusTrigger += 1
+                            scrollToBottomTrigger += 1
+                        }
                     }
                 },
                 onDoubleTap = { fitToWidth = !fitToWidth },
@@ -244,13 +271,11 @@ fun ConversationTerminalMirrorView(
                 palette = palette,
                 modifiers = modifiers,
                 onModifiersChange = { modifiers = it },
-                onCommitText = { text ->
-                    val mods = modifiers.toModifiers()
-                    onSendCommittedText(text, mods)
-                    if (!mods.isEmpty) modifiers = modifiers.consumeOneShots()
+                onVirtualKey = { key -> dispatchPcKey(key) },
+                onCtrlC = {
+                    onSendVirtualKey(TerminalVirtualKey.C, TerminalModifiers(control = true))
+                    scrollToBottomTrigger += 1
                 },
-                onVirtualKey = ::dispatchPcKey,
-                onCtrlC = { onSendVirtualKey(TerminalVirtualKey.C, TerminalModifiers(control = true)) },
             )
         }
 
@@ -264,7 +289,7 @@ fun ConversationTerminalMirrorView(
                 onModifiersChange = { modifiers = it },
                 palette = palette,
                 enabled = state.allowsInput,
-                onKey = ::dispatchPcKey,
+                onKey = { key -> dispatchPcKey(key) },
             )
         }
     }
@@ -472,19 +497,9 @@ private fun MirrorImeAccessoryBar(
     palette: TerminalChromePalette,
     modifiers: TerminalModifierLatch,
     onModifiersChange: (TerminalModifierLatch) -> Unit,
-    onCommitText: (String) -> Unit,
     onVirtualKey: (TerminalVirtualKey) -> Unit,
     onCtrlC: () -> Unit,
 ) {
-    val focusRequester = remember { FocusRequester() }
-    val softwareKeyboard = LocalSoftwareKeyboardController.current
-    var draft by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-        softwareKeyboard?.show()
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -492,121 +507,26 @@ private fun MirrorImeAccessoryBar(
             .testTag("mirror.ime_bar"),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = palette.dividerHairline)
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.pillSurface)
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.mirror_ime_placeholder),
-                            color = palette.secondaryInk.copy(alpha = 0.75f),
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { next ->
-                            if (next.contains('\n')) {
-                                val cleaned = next.replace("\n", "")
-                                if (cleaned.isNotEmpty()) onCommitText(cleaned)
-                                onVirtualKey(TerminalVirtualKey.ENTER)
-                                draft = ""
-                            } else {
-                                draft = next
-                            }
-                        },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = palette.primaryInk,
-                            fontSize = 14.sp,
-                        ),
-                        cursorBrush = SolidColor(palette.accentInk),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Text,
-                            imeAction = ImeAction.Send,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onSend = {
-                                if (draft.isNotEmpty()) {
-                                    onCommitText(draft)
-                                    draft = ""
-                                } else {
-                                    onVirtualKey(TerminalVirtualKey.ENTER)
-                                }
-                            },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .testTag("mirror.ime.input"),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(42.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.brandBlue)
-                        .clickable {
-                            if (draft.isNotEmpty()) {
-                                onCommitText(draft)
-                                draft = ""
-                            } else {
-                                onVirtualKey(TerminalVirtualKey.ENTER)
-                            }
-                        }
-                        .testTag("mirror.ime.send"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardReturn,
-                        contentDescription = stringResource(R.string.mirror_key_enter),
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+            ImeQuickChip("Esc", palette) { onVirtualKey(TerminalVirtualKey.ESCAPE) }
+            ImeQuickChip("Tab", palette) { onVirtualKey(TerminalVirtualKey.TAB) }
+            ImeModifierChip("Ctrl", modifiers.control, palette) {
+                onModifiersChange(modifiers.copy(control = modifiers.control.advance()))
             }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                ImeQuickChip("Esc", palette) { onVirtualKey(TerminalVirtualKey.ESCAPE) }
-                ImeQuickChip("Tab", palette) { onVirtualKey(TerminalVirtualKey.TAB) }
-                ImeModifierChip("Ctrl", modifiers.control, palette) {
-                    onModifiersChange(modifiers.copy(control = modifiers.control.advance()))
-                }
-                ImeModifierChip("Alt", modifiers.alt, palette) {
-                    onModifiersChange(modifiers.copy(alt = modifiers.alt.advance()))
-                }
-                ImeQuickChip("Ctrl+C", palette) { onCtrlC() }
-                ImeQuickChip("⌫", palette) { onVirtualKey(TerminalVirtualKey.BACKSPACE) }
-                ImeQuickChip("←", palette) { onVirtualKey(TerminalVirtualKey.ARROW_LEFT) }
-                ImeQuickChip("↓", palette) { onVirtualKey(TerminalVirtualKey.ARROW_DOWN) }
-                ImeQuickChip("↑", palette) { onVirtualKey(TerminalVirtualKey.ARROW_UP) }
-                ImeQuickChip("→", palette) { onVirtualKey(TerminalVirtualKey.ARROW_RIGHT) }
+            ImeModifierChip("Alt", modifiers.alt, palette) {
+                onModifiersChange(modifiers.copy(alt = modifiers.alt.advance()))
             }
+            ImeQuickChip("Ctrl+C", palette) { onCtrlC() }
+            ImeQuickChip("←", palette) { onVirtualKey(TerminalVirtualKey.ARROW_LEFT) }
+            ImeQuickChip("↓", palette) { onVirtualKey(TerminalVirtualKey.ARROW_DOWN) }
+            ImeQuickChip("↑", palette) { onVirtualKey(TerminalVirtualKey.ARROW_UP) }
+            ImeQuickChip("→", palette) { onVirtualKey(TerminalVirtualKey.ARROW_RIGHT) }
         }
     }
 }

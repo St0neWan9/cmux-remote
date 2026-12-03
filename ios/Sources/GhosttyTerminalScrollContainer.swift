@@ -74,6 +74,14 @@ final class GhosttyTerminalScrollContainer: UIView {
         }
     }
 
+    /// Re-pins auto-follow and scrolls cleanly to the bottom (e.g., when typing directly into the terminal).
+    func revealBottom(animated: Bool = true) {
+        guard reflowMode else { return }
+        userPinnedToBottom = true
+        guard scrollView.bounds.height > 0, scrollView.contentSize.height > 0 else { return }
+        scrollToBottom(animated: animated)
+    }
+
     /// Called from `UIScrollViewDelegate` whenever the scroll position changes or user drag ends.
     func handleScrollPositionChanged() {
         guard !isProgrammaticScroll, reflowMode else { return }

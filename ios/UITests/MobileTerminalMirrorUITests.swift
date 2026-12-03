@@ -78,11 +78,12 @@ final class MobileTerminalMirrorUITests: XCTestCase {
         XCTAssertTrue(received.contains("\u{1b}OQ") || received.contains("\u{1b}[12~"),
                       "Expected F2 VT sequence in received inputs: \(received)")
 
-        // 8. Switch to native iOS IME mode and verify the IME shortcut strip appears.
+        // 8. Switch to native iOS IME mode and verify direct terminal typing (no separate native input box).
         let imeButton = app.buttons["mirror.keyboard.ime"]
         XCTAssertTrue(imeButton.exists, "IME mode button missing.")
         imeButton.tap()
         XCTAssertTrue(app.buttons["Ctrl+C"].waitForExistence(timeout: 4), "IME quick shortcut bar did not appear.")
+        XCTAssertFalse(app.staticTexts["使用系统输入法输入…"].exists, "Direct terminal input should not show a separate native text box.")
         Thread.sleep(forTimeInterval: 0.5)
         saveScreenshot(app, to: stateDir, name: "06-mirror-ime-keyboard.png")
 

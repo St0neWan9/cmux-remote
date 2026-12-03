@@ -33,12 +33,18 @@ class TerminalMirrorController(
         val revision: String,
     )
 
+    private data class QueuedPayload(
+        val text: String,
+        val coalescible: Boolean,
+    )
+
     private val engine = TerminalVtEngine(columns = 80, rows = 24, theme = initialTheme)
     private var lastSnapshot: CachedSnapshot? = null
     private var pollJob: Job? = null
     private var sendJob: Job? = null
-    private var inputChannel: Channel<String>? = null
+    private var inputChannel: Channel<QueuedPayload>? = null
     private var activeFetcher: (suspend () -> JsonObject)? = null
+    @Volatile private var fastFollowTicks = 0
 
     private val _state = MutableStateFlow(TerminalMirrorState(loading = false))
     val state: StateFlow<TerminalMirrorState> = _state.asStateFlow()
@@ -54,33 +60,75 @@ class TerminalMirrorController(
         activeFetcher = fetchScreen
         _state.value = TerminalMirrorState(loading = true, allowsInput = allowsInput)
 
-        val channel = Channel<String>(capacity = Channel.UNLIMITED)
+        val channel = Channel<QueuedPayload>(capacity = Channel.UNLIMITED)
         inputChannel = channel
 
         sendJob = scope.launch {
-            for (payload in channel) {
-                _state.update { it.copy(sending = true) }
-                try {
-                    sendInput(payload)
-                    _state.update { it.copy(sending = false, error = null) }
-                    // Pull an immediate follow-up snapshot so key feedback feels instant.
-                    delay(80L)
-                    pollOnce(fetchScreen)
-                } catch (error: Exception) {
-                    _state.update {
-                        it.copy(
-                            sending = false,
-                            error = error.message?.takeIf { m -> m.isNotBlank() } ?: "Terminal input failed.",
-                        )
+            for (first in channel) {
+                var batch = first
+                // Drain and coalesce queued plain-text keystrokes immediately without blocking on pollOnce.
+                while (true) {
+                    val pendingBatch = mutableListOf(batch)
+                    while (true) {
+                        val next = channel.tryReceive().getOrNull() ?: break
+                        val tail = pendingBatch.last()
+                        if (next.coalescible && tail.coalescible && tail.text.length + next.text.length <= 256) {
+                            pendingBatch[pendingBatch.lastIndex] = QueuedPayload(tail.text + next.text, coalescible = true)
+                        } else {
+                            pendingBatch.add(next)
+                        }
                     }
+
+                    _state.update { it.copy(sending = true) }
+                    var failed = false
+                    for (item in pendingBatch) {
+                        try {
+                            sendInput(item.text)
+                            fastFollowTicks = 4
+                        } catch (error: Exception) {
+                            failed = true
+                            _state.update {
+                                it.copy(
+                                    sending = false,
+                                    error = error.message?.takeIf { m -> m.isNotBlank() } ?: "Terminal input failed.",
+                                )
+                            }
+                            break
+                        }
+                    }
+                    if (failed) break
+
+                    val more = channel.tryReceive().getOrNull()
+                    if (more != null) {
+                        batch = more
+                        continue
+                    }
+
+                    _state.update { it.copy(sending = false, error = null) }
+                    // Pull an immediate follow-up snapshot once the burst finishes so echo feels instant.
+                    delay(40L)
+                    pollOnce(fetchScreen)
+                    break
                 }
             }
         }
 
         pollJob = scope.launch {
+            var quietTicks = 0
             while (isActive) {
                 val changed = pollOnce(fetchScreen)
-                delay(if (changed) 250L else 750L)
+                if (changed || fastFollowTicks > 0) {
+                    if (fastFollowTicks > 0) fastFollowTicks -= 1
+                    quietTicks = 0
+                } else {
+                    quietTicks = minOf(quietTicks + 1, 5)
+                }
+                val intervalMs = when {
+                    changed || fastFollowTicks > 0 -> 130L
+                    quietTicks <= 2 -> 320L
+                    else -> 750L
+                }
+                delay(intervalMs)
             }
         }
     }
@@ -113,23 +161,24 @@ class TerminalMirrorController(
 
     fun sendVirtualKey(key: TerminalVirtualKey, modifiers: TerminalModifiers) {
         val payload = engine.encodeKey(key, modifiers)
-        if (payload.isNotEmpty()) enqueue(payload)
+        if (payload.isNotEmpty()) enqueue(payload, coalescible = false)
     }
 
     fun sendCommittedText(text: String, modifiers: TerminalModifiers) {
         val payload = engine.encodeCommittedText(text, modifiers)
-        if (payload.isNotEmpty()) enqueue(payload)
+        val coalescible = modifiers.isEmpty && payload.length == 1 && payload != "\r" && payload != "\u007f"
+        if (payload.isNotEmpty()) enqueue(payload, coalescible = coalescible)
     }
 
     fun pasteText(text: String) {
         if (text.isEmpty()) return
         val payload = engine.encodePaste(text)
-        if (payload.isNotEmpty()) enqueue(payload)
+        if (payload.isNotEmpty()) enqueue(payload, coalescible = false)
     }
 
-    private fun enqueue(payload: String) {
+    private fun enqueue(payload: String, coalescible: Boolean) {
         if (!_state.value.allowsInput) return
-        inputChannel?.trySend(payload)
+        inputChannel?.trySend(QueuedPayload(payload, coalescible))
     }
 
     private suspend fun pollOnce(fetchScreen: suspend () -> JsonObject): Boolean {

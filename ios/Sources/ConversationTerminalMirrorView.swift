@@ -16,7 +16,9 @@ struct ConversationTerminalMirrorView: View {
     @State private var keyboardMode: TerminalKeyboardMode = .none
     @State private var modifiers = TerminalModifierLatch()
     @State private var fitToWidth = true
-    @State private var imeComposing = false
+    @State private var composingText = ""
+    @State private var imeFocusTrigger = 0
+    @State private var scrollToBottomTrigger = 0
     @State private var viewportColumns = 44
     @State private var displayRevision = 0
     @State private var showingStyleSheet = false
@@ -80,12 +82,16 @@ struct ConversationTerminalMirrorView: View {
             if themeStore.reflowEnabled { displayRevision &+= 1 }
         }
         .onChange(of: keyboardMode) { _, mode in
-            if mode != .none && headerVisible {
-                onHideHeader()
+            if mode != .none {
+                if headerVisible { onHideHeader() }
+                scrollToBottomTrigger &+= 1
+            } else {
+                composingText = ""
             }
         }
         .onDisappear {
             keyboardMode = .none
+            composingText = ""
             modifiers.clearAll()
             model.stop()
         }
@@ -98,6 +104,46 @@ struct ConversationTerminalMirrorView: View {
 
     private var terminalViewport: some View {
         ZStack {
+            if model.allowsInput {
+                TerminalIMEInputBridge(
+                    active: keyboardMode == .ime && model.allowsInput,
+                    focusTrigger: imeFocusTrigger,
+                    isDark: palette.isDark,
+                    accessibilityLabelText: String(localized: "mirror.ime.placeholder"),
+                    onCommitText: { text in
+                        let mods = modifiers.ghosttyModifiers
+                        model.sendCommittedText(text, modifiers: mods)
+                        if !mods.isEmpty { modifiers.consumeOneShots() }
+                        scrollToBottomTrigger &+= 1
+                    },
+                    onBackspace: {
+                        dispatchPCKey(.backspace)
+                    },
+                    onEnter: {
+                        dispatchPCKey(.enter)
+                    },
+                    onHardwareKey: { key, mods in
+                        model.sendVirtualKey(key, modifiers: mods)
+                        scrollToBottomTrigger &+= 1
+                    },
+                    onPasteText: { text in
+                        model.pasteText(text)
+                        scrollToBottomTrigger &+= 1
+                    },
+                    onComposingTextChanged: { text in
+                        if composingText != text { composingText = text }
+                    },
+                    onDidResign: {
+                        if keyboardMode == .ime {
+                            withAnimation(.easeInOut(duration: 0.15)) { keyboardMode = .none }
+                        }
+                    }
+                )
+                .frame(width: 1, height: 1)
+                .opacity(0.01)
+                .accessibilityIdentifier("mirror.ime.responder")
+            }
+
             GhosttyTerminalCanvasView(
                 frame: displayedFrame,
                 revision: model.frameRevision &+ displayRevision,
@@ -105,6 +151,8 @@ struct ConversationTerminalMirrorView: View {
                 isDark: palette.isDark,
                 fontSize: CGFloat(themeStore.fontSize),
                 reflowMode: themeStore.reflowEnabled,
+                composingText: composingText,
+                scrollToBottomTrigger: scrollToBottomTrigger,
                 fitToWidth: $fitToWidth,
                 onViewportColumnsChanged: { cols in
                     if cols != viewportColumns {
@@ -114,8 +162,13 @@ struct ConversationTerminalMirrorView: View {
                 onTap: {
                     if headerVisible {
                         onHideHeader()
-                    } else if keyboardMode == .none && model.allowsInput {
-                        withAnimation(.easeInOut(duration: 0.18)) { keyboardMode = .ime }
+                    } else if model.allowsInput {
+                        if keyboardMode == .none {
+                            withAnimation(.easeInOut(duration: 0.18)) { keyboardMode = .ime }
+                        } else if keyboardMode == .ime {
+                            imeFocusTrigger &+= 1
+                            scrollToBottomTrigger &+= 1
+                        }
                     }
                 }
             )
@@ -272,75 +325,22 @@ struct ConversationTerminalMirrorView: View {
         }
     }
 
-    /// Compact IME bar + quick control/arrow keys docked directly above the native iOS IME keyboard.
+    /// Compact quick-key strip docked directly above the native iOS keyboard while typing straight into the terminal.
     private var imeAccessoryBar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                TerminalIMEInputBridge(
-                    active: keyboardMode == .ime && model.allowsInput,
-                    isDark: palette.isDark,
-                    placeholder: String(localized: "mirror.ime.placeholder"),
-                    onCommitText: { text in
-                        let mods = modifiers.ghosttyModifiers
-                        model.sendCommittedText(text, modifiers: mods)
-                        if !mods.isEmpty { modifiers.consumeOneShots() }
-                    },
-                    onBackspace: {
-                        dispatchPCKey(.backspace)
-                    },
-                    onEnter: {
-                        dispatchPCKey(.enter)
-                    },
-                    onComposingChanged: { composing in
-                        if imeComposing != composing { imeComposing = composing }
-                    },
-                    onDidResign: {
-                        if keyboardMode == .ime {
-                            withAnimation(.easeInOut(duration: 0.15)) { keyboardMode = .none }
-                        }
-                    }
-                )
-                .frame(height: 34)
-                .padding(.horizontal, 8)
-                .background(palette.pillSurface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    HStack {
-                        if !imeComposing {
-                            Text(String(localized: "mirror.ime.placeholder"))
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryInk.opacity(0.75))
-                                .padding(.leading, 18)
-                                .allowsHitTesting(false)
-                        }
-                        Spacer()
-                    }
-                )
-
-                Button {
-                    dispatchPCKey(.enter)
-                } label: {
-                    Image(systemName: "return")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 34)
-                        .background(palette.brandBlue, in: RoundedRectangle(cornerRadius: 8))
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                imeQuickKey("Esc") { dispatchPCKey(.escape) }
+                imeQuickKey("Tab") { dispatchPCKey(.tab) }
+                imeModifierChip("Ctrl", state: modifiers.control) { modifiers.control.advance() }
+                imeModifierChip("Alt", state: modifiers.alt) { modifiers.alt.advance() }
+                imeQuickKey("Ctrl+C") {
+                    model.sendVirtualKey(.c, modifiers: .control)
+                    scrollToBottomTrigger &+= 1
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "mirror.key.enter"))
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    imeQuickKey("Esc") { dispatchPCKey(.escape) }
-                    imeQuickKey("Tab") { dispatchPCKey(.tab) }
-                    imeModifierChip("Ctrl", state: modifiers.control) { modifiers.control.advance() }
-                    imeModifierChip("Alt", state: modifiers.alt) { modifiers.alt.advance() }
-                    imeQuickKey("Ctrl+C") { model.sendVirtualKey(.c, modifiers: .control) }
-                    imeQuickSymbol("arrow.left", label: String(localized: "mirror.key.left")) { dispatchPCKey(.arrowLeft) }
-                    imeQuickSymbol("arrow.down", label: String(localized: "mirror.key.down")) { dispatchPCKey(.arrowDown) }
-                    imeQuickSymbol("arrow.up", label: String(localized: "mirror.key.up")) { dispatchPCKey(.arrowUp) }
-                    imeQuickSymbol("arrow.right", label: String(localized: "mirror.key.right")) { dispatchPCKey(.arrowRight) }
-                }
+                imeQuickSymbol("arrow.left", label: String(localized: "mirror.key.left")) { dispatchPCKey(.arrowLeft) }
+                imeQuickSymbol("arrow.down", label: String(localized: "mirror.key.down")) { dispatchPCKey(.arrowDown) }
+                imeQuickSymbol("arrow.up", label: String(localized: "mirror.key.up")) { dispatchPCKey(.arrowUp) }
+                imeQuickSymbol("arrow.right", label: String(localized: "mirror.key.right")) { dispatchPCKey(.arrowRight) }
             }
         }
         .padding(.horizontal, 10)
@@ -434,5 +434,6 @@ struct ConversationTerminalMirrorView: View {
         if !activeMods.isEmpty {
             modifiers.consumeOneShots()
         }
+        scrollToBottomTrigger &+= 1
     }
 }

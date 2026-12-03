@@ -1,15 +1,21 @@
 import SwiftUI
 import UIKit
+import TermRemoteGhostty
 
-/// Bridges the native iOS system keyboard / IME into the remote terminal without breaking marked-text composition.
+/// Invisible native iOS IME bridge attached directly to the terminal viewport so typing,
+/// Chinese Pinyin composition, voice dictation, Backspace, Return, and hardware keys operate
+/// the remote terminal's own input box directly without a separate native text field.
 struct TerminalIMEInputBridge: UIViewRepresentable {
     let active: Bool
+    let focusTrigger: Int
     let isDark: Bool
-    let placeholder: String
+    let accessibilityLabelText: String
     let onCommitText: (String) -> Void
     let onBackspace: () -> Void
     let onEnter: () -> Void
-    let onComposingChanged: (Bool) -> Void
+    let onHardwareKey: (GhosttyVirtualKey, GhosttyKeyModifiers) -> Void
+    let onPasteText: (String) -> Void
+    let onComposingTextChanged: (String) -> Void
     let onDidResign: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -20,50 +26,51 @@ struct TerminalIMEInputBridge: UIViewRepresentable {
         let view = TerminalIMETextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        view.font = UIFont.monospacedSystemFont(ofSize: 15, weight: .regular)
-        view.textColor = isDark
-            ? UIColor(red: 0xF1 / 255.0, green: 0xF2 / 255.0, blue: 0xED / 255.0, alpha: 1.0)
-            : UIColor(red: 0x22 / 255.0, green: 0x25 / 255.0, blue: 0x20 / 255.0, alpha: 1.0)
-        view.tintColor = isDark
-            ? UIColor(red: 0x8B / 255.0, green: 0xB4 / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
-            : UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
+        view.textColor = .clear
+        view.tintColor = .clear
+        view.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
         view.autocapitalizationType = .none
-        view.autocorrectionType = .default
+        view.autocorrectionType = .no
         view.spellCheckingType = .no
         view.smartQuotesType = .no
         view.smartDashesType = .no
         view.smartInsertDeleteType = .no
-        view.returnKeyType = .send
+        view.returnKeyType = .default
         view.keyboardAppearance = isDark ? .dark : .light
         view.isScrollEnabled = false
-        view.textContainerInset = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
+        view.textContainerInset = .zero
         view.text = TerminalIMETextView.sentinel
         view.selectedRange = NSRange(location: 1, length: 0)
-        view.accessibilityLabel = placeholder
+        view.accessibilityLabel = accessibilityLabelText
         view.onDeleteWhenEmpty = { [weak coordinator = context.coordinator] in
             coordinator?.parent.onBackspace()
+        }
+        view.onHardwareKey = { [weak coordinator = context.coordinator] key, mods in
+            coordinator?.parent.onHardwareKey(key, mods)
+        }
+        view.onPasteText = { [weak coordinator = context.coordinator] text in
+            coordinator?.parent.onPasteText(text)
         }
         return view
     }
 
     func updateUIView(_ uiView: TerminalIMETextView, context: Context) {
         context.coordinator.parent = self
-        uiView.textColor = isDark
-            ? UIColor(red: 0xF1 / 255.0, green: 0xF2 / 255.0, blue: 0xED / 255.0, alpha: 1.0)
-            : UIColor(red: 0x22 / 255.0, green: 0x25 / 255.0, blue: 0x20 / 255.0, alpha: 1.0)
-        uiView.tintColor = isDark
-            ? UIColor(red: 0x8B / 255.0, green: 0xB4 / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
-            : UIColor(red: 0x25 / 255.0, green: 0x63 / 255.0, blue: 0xEB / 255.0, alpha: 1.0)
         let desiredAppearance: UIKeyboardAppearance = isDark ? .dark : .light
         if uiView.keyboardAppearance != desiredAppearance {
             uiView.keyboardAppearance = desiredAppearance
             if uiView.isFirstResponder { uiView.reloadInputViews() }
         }
+        let triggerChanged = context.coordinator.lastFocusTrigger != focusTrigger
+        context.coordinator.lastFocusTrigger = focusTrigger
+
         let shouldFocus = active
-        if shouldFocus && !uiView.isFirstResponder {
+        if shouldFocus && (!uiView.isFirstResponder || triggerChanged) {
             Task { @MainActor [weak uiView] in
-                guard let uiView, shouldFocus, !uiView.isFirstResponder else { return }
-                uiView.becomeFirstResponder()
+                guard let uiView, shouldFocus else { return }
+                if !uiView.isFirstResponder {
+                    uiView.becomeFirstResponder()
+                }
             }
         } else if !shouldFocus && uiView.isFirstResponder {
             Task { @MainActor [weak uiView] in
@@ -76,6 +83,7 @@ struct TerminalIMEInputBridge: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: TerminalIMEInputBridge
+        var lastFocusTrigger = 0
         private var resetting = false
 
         init(parent: TerminalIMEInputBridge) {
@@ -93,14 +101,17 @@ struct TerminalIMEInputBridge: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !resetting else { return }
-            let composing = textView.markedTextRange != nil
-            parent.onComposingChanged(composing)
-            guard !composing else { return }
+            if let markedRange = textView.markedTextRange {
+                let marked = (textView.text(in: markedRange) ?? "")
+                    .replacingOccurrences(of: TerminalIMETextView.sentinel, with: "")
+                parent.onComposingTextChanged(marked)
+                return
+            }
             flushCommitted(from: textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            parent.onComposingChanged(false)
+            parent.onComposingTextChanged("")
             if parent.active {
                 parent.onDidResign()
             }
@@ -113,7 +124,7 @@ struct TerminalIMEInputBridge: UIViewRepresentable {
             textView.text = TerminalIMETextView.sentinel
             textView.selectedRange = NSRange(location: 1, length: 0)
             resetting = false
-            parent.onComposingChanged(false)
+            parent.onComposingTextChanged("")
             if !committed.isEmpty {
                 parent.onCommitText(committed)
             }

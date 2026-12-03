@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -47,6 +48,8 @@ fun TerminalMirrorCanvas(
     fontSizeSp: Int,
     reflowMode: Boolean,
     fitToWidth: Boolean,
+    composingText: String = "",
+    scrollToBottomTrigger: Int = 0,
     onViewportColumnsChanged: (Int) -> Unit,
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
@@ -118,6 +121,17 @@ fun TerminalMirrorCanvas(
                 if (!hasInitialScroll || pinnedToBottom) {
                     hasInitialScroll = true
                     verticalScroll.scrollTo(verticalScroll.maxValue)
+                }
+            }
+        }
+
+        // Re-pin and scroll cleanly to the terminal's input box whenever the user opens the keyboard or types.
+        LaunchedEffect(scrollToBottomTrigger) {
+            if (scrollToBottomTrigger > 0 && reflowMode) {
+                pinnedToBottom = true
+                hasInitialScroll = true
+                if (verticalScroll.maxValue > 0) {
+                    verticalScroll.animateScrollTo(verticalScroll.maxValue)
                 }
             }
         }
@@ -239,10 +253,63 @@ fun TerminalMirrorCanvas(
                             }
                         }
                     }
+
+                    // Pass 3: Draw inline IME pre-edit text directly at the terminal cursor (Ghostty/iTerm2 style).
+                    if (composingText.isNotEmpty()) {
+                        val anchor = resolvePreeditAnchor(frame)
+                        if (anchor != null) {
+                            val paint = paints.select(bold = false, italic = false)
+                            val fgColor = frame.defaultFg.adjustedForContrast(defaultBg, minimumRatio = 4.5)
+                            paint.color = fgColor.toArgb(255)
+                            val textWidth = paint.measureText(composingText)
+                            val innerPad = max(4f, cellW * 0.35f)
+                            val boxW = max(cellW, textWidth + innerPad * 2f)
+                            val maxX = max(padX, size.width - padX - boxW)
+                            val boxX = min(maxX, padX + anchor.first * cellW)
+                            val boxY = anchor.second * cellH
+                            val isDarkBg = defaultBg.relativeLuminance < 0.35
+                            val pillBg = if (isDarkBg) Color(0xF03A5A99) else Color(0xF5DBEAFE)
+                            val underlineBg = if (isDarkBg) Color(0xFF8BB4FF) else Color(0xFF2563EB)
+
+                            drawRoundRect(
+                                color = pillBg,
+                                topLeft = Offset(boxX, boxY),
+                                size = Size(boxW, cellH),
+                                cornerRadius = CornerRadius(4f, 4f),
+                            )
+                            native.drawText(composingText, boxX + innerPad, boxY + baseline, paint)
+                            drawRect(
+                                color = underlineBg,
+                                topLeft = Offset(boxX + 2f, boxY + cellH - max(2f, cellH * 0.09f)),
+                                size = Size(max(2f, boxW - 4f), max(1.8f, cellH * 0.08f)),
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun resolvePreeditAnchor(frame: TerminalFrame): Pair<Int, Int>? {
+    if (frame.rows <= 0 || frame.columns <= 0) return null
+    if (frame.cursorVisible && frame.cursorY in 0 until frame.rows && frame.cursorX in 0 until frame.columns) {
+        return frame.cursorX to frame.cursorY
+    }
+    // Ink/React TUIs (Claude Code / Antigravity) often hide the hardware cursor and draw an inverse cell.
+    val lowerBound = max(0, frame.rows - 12)
+    for (r in (frame.rows - 1) downTo lowerBound) {
+        val rowOffset = r * frame.columns
+        for (c in 0 until frame.columns) {
+            val idx = rowOffset + c
+            if (idx >= frame.cells.size) break
+            val cell = frame.cells[idx]
+            if (cell.isInverse && cell.width > 0) {
+                return c to r
+            }
+        }
+    }
+    return 0 to (frame.rows - 1)
 }
 
 private data class MonospaceMetrics(
