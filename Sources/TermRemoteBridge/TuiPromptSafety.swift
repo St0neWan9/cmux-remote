@@ -6,34 +6,34 @@ public struct TuiPromptSafety: Sendable {
     public init() {}
     public func isEmpty(_ screen: String, provider: String) -> Bool {
         let rows = screen.components(separatedBy: .newlines)
-        return isEmpty(rows: rows, typedRows: rows, provider: provider)
+        return isEmpty(rows: rows, promptRows: rows, contentRows: rows, provider: provider)
     }
     func isEmpty(_ state: TuiTerminalState, provider: String) -> Bool {
-        isEmpty(rows: state.rows, typedRows: state.typedRows, provider: provider)
+        isEmpty(rows: state.rows, promptRows: state.typedRows, contentRows: contentRows(from: state, provider: provider), provider: provider)
     }
-    private func isEmpty(rows: [String], typedRows: [String], provider: String) -> Bool {
-        guard let index = promptRowIndex(in: rows, typedRows: typedRows, provider: provider) else { return false }
+    private func isEmpty(rows: [String], promptRows: [String], contentRows: [String], provider: String) -> Bool {
+        guard let index = promptRowIndex(in: rows, typedRows: promptRows, provider: provider) else { return false }
         let tail = rows[(index + 1)...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if hasBlockingHint(in: tail, provider: provider) { return false }
-        guard remainderAfterPrompt(typedRows[index], provider: provider).trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        guard remainderAfterPrompt(row: rows[index], content: contentRows[index], provider: provider).trimmingCharacters(in: .whitespaces).isEmpty else { return false }
         for row in (index + 1)..<rows.count {
             let value = rows[row].trimmingCharacters(in: .whitespaces)
             if value.isEmpty || value.unicodeScalars.allSatisfy({ (0x2500...0x257f).contains($0.value) || $0 == " " }) { break }
-            if !typedRows[row].trimmingCharacters(in: .whitespaces).isEmpty { return false }
+            if !contentRows[row].trimmingCharacters(in: .whitespaces).isEmpty { return false }
         }
         return true
     }
     /// The typed (non-faint) text of an open prompt, joined across wrapped rows; nil when no plain prompt is shown.
     func typedText(_ state: TuiTerminalState, provider: String) -> String? {
-        let rows = state.rows, typedRows = state.typedRows
-        guard let index = promptRowIndex(in: rows, typedRows: typedRows, provider: provider) else { return nil }
+        let rows = state.rows, promptRows = state.typedRows, contentRows = contentRows(from: state, provider: provider)
+        guard let index = promptRowIndex(in: rows, typedRows: promptRows, provider: provider) else { return nil }
         let tail = rows[(index + 1)...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if hasBlockingHint(in: tail, provider: provider) { return nil }
-        var lines = [remainderAfterPrompt(typedRows[index], provider: provider)]
+        var lines = [remainderAfterPrompt(row: rows[index], content: contentRows[index], provider: provider)]
         for row in (index + 1)..<rows.count {
             let value = rows[row].trimmingCharacters(in: .whitespaces)
             if value.isEmpty || value.unicodeScalars.allSatisfy({ (0x2500...0x257f).contains($0.value) || $0 == " " }) { break }
-            lines.append(String(body(typedRows[row])))
+            lines.append(String(body(contentRows[row])))
         }
         return lines.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -61,16 +61,19 @@ public struct TuiPromptSafety: Sendable {
         guard let index = rows.lastIndex(where: { body($0).hasPrefix(prefix) }), body(typedRows[index]).hasPrefix(prefix) else { return nil }
         return index
     }
-    private func remainderAfterPrompt(_ line: String, provider: String) -> String {
-        let content = body(line)
+    private func remainderAfterPrompt(row: String, content: String, provider: String) -> String {
         if provider == "antigravity" {
-            guard content.hasPrefix(">") else { return String(content) }
-            let dropped = content.dropFirst()
-            if dropped.first == " " || dropped.first == "\u{00a0}" { return String(dropped.dropFirst()) }
-            return String(dropped)
+            let rowBody = body(row)
+            let prefixLead = row.distance(from: row.startIndex, to: rowBody.startIndex)
+            guard rowBody.hasPrefix(">") else { return String(body(content)) }
+            let dropped = rowBody.dropFirst()
+            let prefixWidth = 1 + ((dropped.first == " " || dropped.first == "\u{00a0}") ? 1 : 0)
+            let skip = prefixLead + prefixWidth
+            return skip < content.count ? String(content.dropFirst(skip)) : ""
         }
+        let bodyContent = body(content)
         let prefix = provider == "claude" ? "❯\u{00a0}" : "› "
-        return String(content.dropFirst(prefix.count))
+        return String(bodyContent.dropFirst(prefix.count))
     }
     private func hasBlockingHint(in tail: [String], provider: String) -> Bool {
         let dialogHints = ["esc to go back", "press enter to", "enter to confirm", "enter to select"]
@@ -98,6 +101,9 @@ public struct TuiPromptSafety: Sendable {
         let trimmed = row.trimmingCharacters(in: .whitespaces)
         guard trimmed.count >= 8 else { return false }
         return trimmed.unicodeScalars.allSatisfy { (0x2500...0x257f).contains($0.value) }
+    }
+    private func contentRows(from state: TuiTerminalState, provider: String) -> [String] {
+        provider == "antigravity" ? state.unmutedRows : state.typedRows
     }
     private func body(_ line: String) -> Substring {
         var value = line.drop(while: { $0 == " " })
