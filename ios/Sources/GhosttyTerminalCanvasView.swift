@@ -66,6 +66,20 @@ struct GhosttyTerminalCanvasView: UIViewRepresentable {
             return (scrollView.superview as? GhosttyTerminalScrollContainer)?.gridView
         }
 
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            (scrollView.superview as? GhosttyTerminalScrollContainer)?.handleScrollPositionChanged()
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                (scrollView.superview as? GhosttyTerminalScrollContainer)?.handleScrollPositionChanged()
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            (scrollView.superview as? GhosttyTerminalScrollContainer)?.handleScrollPositionChanged()
+        }
+
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             (scrollView.superview as? GhosttyTerminalScrollContainer)?.centerGridIfNeeded()
         }

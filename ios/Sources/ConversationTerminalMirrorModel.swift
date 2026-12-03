@@ -34,6 +34,7 @@ final class ConversationTerminalMirrorModel {
     private var lastRuntimeEpoch: String?
     private var lastSnapshot: CachedSnapshot?
     private var useLegacyMirrorRoute = false
+    private var legacyColorReplayUnsupported = false
     private var inputQueue: [QueuedInput] = []
     private var inputTask: Task<Void, Never>?
     private var fastFollowTicks = 0
@@ -205,30 +206,60 @@ final class ConversationTerminalMirrorModel {
             if !useLegacyMirrorRoute {
                 do {
                     let snapshot = try await client.get("/v3/terminals/\(terminalID)/screen", as: TerminalSnapshot.self)
-                    loading = false
-                    error = nil
-                    allowsInput = client.allows(.terminalInput) && session.writable
+                    setLoading(false)
+                    setError(nil)
+                    setAllowsInput(client.allows(.terminalInput) && session.writable)
+                    // Older Mac Bridges (< 0.1.19) returned monochrome plain text on /v3/screen while still
+                    // serving full colored VT replay on /v1/workspaces/.../replay. Upgrade automatically once.
+                    if (snapshot.vt == nil || snapshot.vt?.isEmpty == true),
+                       !workspaceID.isEmpty,
+                       !legacyColorReplayUnsupported {
+                        if let legacy = try? await client.get(
+                            "/v1/workspaces/\(workspaceID)/terminals/\(terminalID)/replay",
+                            as: MirrorTerminalSnapshot.self
+                        ), !legacy.bytes.isEmpty {
+                            useLegacyMirrorRoute = true
+                            lastRuntimeEpoch = legacy.runtimeEpoch
+                            setAllowsInput(legacy.allowsInput && client.allows(.terminalInput) && session.writable)
+                            let revision = legacy.runtimeEpoch + ":" + String(legacy.bytes.hashValue) + ":" + String(legacy.bytes.count)
+                            return applySnapshot(columns: legacy.columns, rows: legacy.rows, vt: legacy.bytes, text: snapshot.text, revision: revision)
+                        } else {
+                            legacyColorReplayUnsupported = true
+                        }
+                    }
                     return applySnapshot(columns: snapshot.columns, rows: snapshot.rows, vt: snapshot.vt, text: snapshot.text, revision: snapshot.revision)
                 } catch let bridgeError as BridgeError where Self.shouldFallbackToLegacy(bridgeError) && !workspaceID.isEmpty {
                     useLegacyMirrorRoute = true
                 }
             }
             let legacy = try await client.get("/v1/workspaces/\(workspaceID)/terminals/\(terminalID)/replay", as: MirrorTerminalSnapshot.self)
-            loading = false
-            error = nil
+            setLoading(false)
+            setError(nil)
             lastRuntimeEpoch = legacy.runtimeEpoch
-            allowsInput = legacy.allowsInput && client.allows(.terminalInput) && session.writable
+            setAllowsInput(legacy.allowsInput && client.allows(.terminalInput) && session.writable)
             let revision = legacy.runtimeEpoch + ":" + String(legacy.bytes.hashValue) + ":" + String(legacy.bytes.count)
             return applySnapshot(columns: legacy.columns, rows: legacy.rows, vt: legacy.bytes, text: "", revision: revision)
         } catch {
             if !Task.isCancelled {
-                loading = false
+                setLoading(false)
                 if !ErrorPresentation().isConnectivity(error) {
-                    self.error = ErrorPresentation().message(error)
+                    setError(ErrorPresentation().message(error))
                 }
             }
             return false
         }
+    }
+
+    private func setLoading(_ value: Bool) {
+        if loading != value { loading = value }
+    }
+
+    private func setError(_ value: String?) {
+        if error != value { error = value }
+    }
+
+    private func setAllowsInput(_ value: Bool) {
+        if allowsInput != value { allowsInput = value }
     }
 
     private func applySnapshot(columns: Int, rows: Int, vt: Data?, text: String, revision: String) -> Bool {

@@ -248,15 +248,10 @@ public actor RexProvider: TerminalProvider {
             let size = try? await client.request("com.superlogical.terminal.size", [
                 "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
             ])
-            var vtData: Data?
-            if let vtResult = try? await client.request("com.superlogical.terminal.format", [
-                "session_id": .string(ref.session), "block_id": .string(ref.block),
-                "args": .object(["format": .string("vt"), "max_bytes": .number(983_040)])
-            ]), vtResult["id"].int == nil, let vtContent = vtResult["content"].string {
-                let candidate = Data(vtContent.utf8)
-                if !candidate.isEmpty, candidate.count <= ProviderDirectory.maximumScreenBytes {
-                    vtData = candidate
-                }
+            let vtData = await readBoundedTailVT(ref: ref)
+            // Keep combined JSON (plain text + base64 VT) comfortably under the 1 MiB LinkFrame limit.
+            if vtData != nil, content.utf8.count > 131_072 {
+                content = Self.tailUTF8(content, maxBytes: 131_072)
             }
             markAvailable(nil)
             let revision = vtData.map { Self.digest($0) } ?? Self.digest(content)
@@ -509,6 +504,73 @@ public actor RexProvider: TerminalProvider {
                                       hostID: hostID, hostName: identity.hostName,
                                       apiRevision: revision.map(String.init) ?? identity.apiRevision,
                                       capabilities: identity.capabilities, status: status, errorCode: errorCode)
+    }
+
+    /// Reads styled VT bytes from Rex, following bounded `blob_read` pages when scrollback
+    /// exceeds one inline reply and returning a clean line-aligned tail that always fits the link limit.
+    private func readBoundedTailVT(ref: TerminalRef) async -> Data? {
+        guard let vtResult = try? await client.request("com.superlogical.terminal.format", [
+            "session_id": .string(ref.session), "block_id": .string(ref.block),
+            "args": .object(["format": .string("vt"), "max_bytes": .number(262_144)])
+        ]) else { return nil }
+
+        let maxTailBytes = 196_608
+        let maxPages = 48
+        var buffer = Data((vtResult["content"].string ?? "").utf8)
+        var cursor = vtResult["id"].int
+        var offset = buffer.count
+        var trimmedFromHead = false
+        var pagesRead = 0
+
+        if buffer.count > maxTailBytes {
+            buffer = Data(buffer.suffix(maxTailBytes))
+            trimmedFromHead = true
+        }
+
+        while let id = cursor, pagesRead < maxPages {
+            pagesRead += 1
+            guard let page = try? await client.request("com.superlogical.terminal.blob_read", [
+                "session_id": .string(ref.session), "block_id": .string(ref.block),
+                "args": .object(["id": .number(Double(id)), "offset": .number(Double(offset)), "max_bytes": .number(65_536)])
+            ]), let chunk = page["data"].string else {
+                break
+            }
+            let chunkBytes = Data(chunk.utf8)
+            if chunkBytes.isEmpty { break }
+            offset += chunkBytes.count
+            buffer.append(chunkBytes)
+            if buffer.count > maxTailBytes * 2 {
+                buffer = Data(buffer.suffix(maxTailBytes))
+                trimmedFromHead = true
+            }
+            cursor = page["eof"].bool == true ? nil : page["id"].int
+        }
+
+        guard !buffer.isEmpty else { return nil }
+        if buffer.count > maxTailBytes {
+            buffer = Data(buffer.suffix(maxTailBytes))
+            trimmedFromHead = true
+        }
+        if trimmedFromHead {
+            // Advance past the first newline so we never begin mid-escape-sequence or mid-UTF-8 scalar.
+            if let nl = buffer.firstIndex(of: 0x0A), nl + 1 < buffer.endIndex {
+                buffer = Data(buffer[(nl + 1)...])
+            }
+            var reset = Data("\u{1b}[0m".utf8)
+            reset.append(buffer)
+            buffer = reset
+        }
+        return buffer.count <= ProviderDirectory.maximumScreenBytes ? buffer : nil
+    }
+
+    private static func tailUTF8(_ text: String, maxBytes: Int) -> String {
+        let data = Data(text.utf8)
+        guard data.count > maxBytes else { return text }
+        var slice = data.suffix(maxBytes)
+        if let nl = slice.firstIndex(of: 0x0A), nl + 1 < slice.endIndex {
+            slice = slice[(nl + 1)...]
+        }
+        return String(decoding: slice, as: UTF8.self)
     }
 
     private static func digest(_ text: String) -> String {

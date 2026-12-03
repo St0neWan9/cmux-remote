@@ -16,7 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -97,13 +100,23 @@ fun TerminalMirrorCanvas(
 
         val verticalScroll = rememberScrollState()
         val horizontalScroll = rememberScrollState()
+        var hasInitialScroll by remember(reflowMode) { mutableStateOf(false) }
+        var pinnedToBottom by remember(reflowMode) { mutableStateOf(true) }
 
-        // Auto-follow bottom in reflow mode when new output arrives while near the bottom.
-        LaunchedEffect(frame.rows, reflowMode) {
-            if (reflowMode && verticalScroll.maxValue > 0) {
-                val nearBottom = verticalScroll.value == 0 ||
-                    (verticalScroll.maxValue - verticalScroll.value) < (metrics.cellHeight * 4f).toInt()
-                if (nearBottom) {
+        // Track user scroll position: pulling up detaches auto-follow; returning near bottom re-attaches.
+        LaunchedEffect(verticalScroll.value, verticalScroll.maxValue, verticalScroll.isScrollInProgress) {
+            if (reflowMode && hasInitialScroll && verticalScroll.maxValue > 0) {
+                val distFromBottom = verticalScroll.maxValue - verticalScroll.value
+                val threshold = (metrics.cellHeight * 1.5f).toInt().coerceAtLeast(24)
+                pinnedToBottom = distFromBottom <= threshold
+            }
+        }
+
+        // Auto-follow bottom only on initial open or while the user stays pinned to the bottom.
+        LaunchedEffect(frame.rows, verticalScroll.maxValue, reflowMode) {
+            if (reflowMode && verticalScroll.maxValue > 0 && !verticalScroll.isScrollInProgress) {
+                if (!hasInitialScroll || pinnedToBottom) {
+                    hasInitialScroll = true
                     verticalScroll.scrollTo(verticalScroll.maxValue)
                 }
             }

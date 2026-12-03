@@ -10,10 +10,16 @@ struct TerminalPCKeyboardView: View {
     let enabled: Bool
     let onKey: (GhosttyVirtualKey) -> Void
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var showFunctionKeys = false
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     private var shifted: Bool { modifiers.shift.isActive }
+    private var isCompactHeight: Bool { verticalSizeClass == .compact }
+    private var fnKeyHeight: CGFloat { isCompactHeight ? 26 : 34 }
+    private var mainKeyHeight: CGFloat { isCompactHeight ? 28 : 38 }
+    private var bottomKeyHeight: CGFloat { isCompactHeight ? 30 : 40 }
+    private var rowSpacing: CGFloat { isCompactHeight ? 3 : 5 }
 
     private var panelBackground: Color { palette.keyboardPanel }
     private var keyFill: Color { palette.keyFill }
@@ -26,7 +32,7 @@ struct TerminalPCKeyboardView: View {
     private var lightBlueInk: Color { palette.accentInk }
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: rowSpacing) {
             functionAndNavRow
             numberRow
             qwertyRow
@@ -35,8 +41,7 @@ struct TerminalPCKeyboardView: View {
             bottomRow
         }
         .padding(.horizontal, 5)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.vertical, isCompactHeight ? 3 : 6)
         .background(panelBackground)
         .opacity(enabled ? 1.0 : 0.45)
         .allowsHitTesting(enabled)
@@ -48,26 +53,26 @@ struct TerminalPCKeyboardView: View {
 
     private var functionAndNavRow: some View {
         HStack(spacing: 4) {
-            keyButton(label: "Esc", key: .escape, special: true, minWidth: 38, height: 34)
-            keyButton(label: "Tab", key: .tab, special: true, minWidth: 38, height: 34)
+            keyButton(label: "Esc", key: .escape, special: true, minWidth: 38, height: fnKeyHeight)
+            keyButton(label: "Tab", key: .tab, special: true, minWidth: 38, height: fnKeyHeight)
 
             if showFunctionKeys {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(Self.functionKeys, id: \.0) { label, key in
-                            keyButton(label: label, key: key, special: true, minWidth: 36, height: 34)
+                            keyButton(label: label, key: key, special: true, minWidth: 36, height: fnKeyHeight)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity)
             } else {
                 HStack(spacing: 4) {
-                    keyButton(label: "Home", key: .home, special: true, height: 34)
-                    keyButton(label: "End", key: .end, special: true, height: 34)
-                    keyButton(label: "PgUp", key: .pageUp, special: true, height: 34)
-                    keyButton(label: "PgDn", key: .pageDown, special: true, height: 34)
-                    keyButton(label: "Ins", key: .insert, special: true, height: 34)
-                    keyButton(label: "Del", key: .delete, special: true, height: 34)
+                    keyButton(label: "Home", key: .home, special: true, height: fnKeyHeight)
+                    keyButton(label: "End", key: .end, special: true, height: fnKeyHeight)
+                    keyButton(label: "PgUp", key: .pageUp, special: true, height: fnKeyHeight)
+                    keyButton(label: "PgDn", key: .pageDown, special: true, height: fnKeyHeight)
+                    keyButton(label: "Ins", key: .insert, special: true, height: fnKeyHeight)
+                    keyButton(label: "Del", key: .delete, special: true, height: fnKeyHeight)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -79,7 +84,7 @@ struct TerminalPCKeyboardView: View {
                 Text(verbatim: "Fn")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(showFunctionKeys ? Color.white : lightBlueInk)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 34, height: fnKeyHeight)
                     .background(showFunctionKeys ? brandBlue : softBlue, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(lightBlueInk.opacity(0.35), lineWidth: 0.75))
             }
@@ -94,9 +99,9 @@ struct TerminalPCKeyboardView: View {
     private var numberRow: some View {
         HStack(spacing: 3) {
             ForEach(Self.numberKeys, id: \.self) { key in
-                printableKeyButton(key, height: 38)
+                printableKeyButton(key, height: mainKeyHeight)
             }
-            repeatableKeyButton(symbol: "delete.left", accessibility: String(localized: "mirror.key.backspace"), key: .backspace, special: true, widthWeight: 1.45, height: 38)
+            repeatableKeyButton(symbol: "delete.left", accessibility: String(localized: "mirror.key.backspace"), key: .backspace, special: true, widthWeight: 1.45, height: mainKeyHeight)
         }
     }
 
@@ -105,7 +110,7 @@ struct TerminalPCKeyboardView: View {
     private var qwertyRow: some View {
         HStack(spacing: 3) {
             ForEach(Self.qwertyKeys, id: \.self) { key in
-                printableKeyButton(key, height: 38)
+                printableKeyButton(key, height: mainKeyHeight)
             }
         }
     }
@@ -115,9 +120,9 @@ struct TerminalPCKeyboardView: View {
     private var asdfRow: some View {
         HStack(spacing: 3) {
             ForEach(Self.asdfKeys, id: \.self) { key in
-                printableKeyButton(key, height: 38)
+                printableKeyButton(key, height: mainKeyHeight)
             }
-            keyButton(symbol: "return", accessibility: String(localized: "mirror.key.enter"), key: .enter, accent: true, minWidth: 44, height: 38)
+            keyButton(symbol: "return", accessibility: String(localized: "mirror.key.enter"), key: .enter, accent: true, minWidth: 44, height: mainKeyHeight)
         }
     }
 
@@ -131,14 +136,14 @@ struct TerminalPCKeyboardView: View {
                 identifier: "mirror.key.shift",
                 state: modifiers.shift,
                 minWidth: 38,
-                height: 38
+                height: mainKeyHeight
             ) { modifiers.shift.advance() }
 
             ForEach(Self.zxcvKeys, id: \.self) { key in
-                printableKeyButton(key, height: 38)
+                printableKeyButton(key, height: mainKeyHeight)
             }
 
-            repeatableKeyButton(symbol: "arrow.up", accessibility: String(localized: "mirror.key.up"), key: .arrowUp, special: true, widthWeight: 1.15, height: 38)
+            repeatableKeyButton(symbol: "arrow.up", accessibility: String(localized: "mirror.key.up"), key: .arrowUp, special: true, widthWeight: 1.15, height: mainKeyHeight)
         }
     }
 
@@ -152,7 +157,7 @@ struct TerminalPCKeyboardView: View {
                 identifier: "mirror.key.ctrl",
                 state: modifiers.control,
                 minWidth: 44,
-                height: 40
+                height: bottomKeyHeight
             ) { modifiers.control.advance() }
 
             modifierButton(
@@ -161,7 +166,7 @@ struct TerminalPCKeyboardView: View {
                 identifier: "mirror.key.alt",
                 state: modifiers.alt,
                 minWidth: 40,
-                height: 40
+                height: bottomKeyHeight
             ) { modifiers.alt.advance() }
 
             modifierButton(
@@ -170,15 +175,15 @@ struct TerminalPCKeyboardView: View {
                 identifier: "mirror.key.super",
                 state: modifiers.superKey,
                 minWidth: 36,
-                height: 40
+                height: bottomKeyHeight
             ) { modifiers.superKey.advance() }
 
-            repeatableSpaceButton(height: 40)
+            repeatableSpaceButton(height: bottomKeyHeight)
 
             HStack(spacing: 3) {
-                repeatableKeyButton(symbol: "arrow.left", accessibility: String(localized: "mirror.key.left"), key: .arrowLeft, special: true, fixedWidth: 36, height: 40)
-                repeatableKeyButton(symbol: "arrow.down", accessibility: String(localized: "mirror.key.down"), key: .arrowDown, special: true, fixedWidth: 36, height: 40)
-                repeatableKeyButton(symbol: "arrow.right", accessibility: String(localized: "mirror.key.right"), key: .arrowRight, special: true, fixedWidth: 36, height: 40)
+                repeatableKeyButton(symbol: "arrow.left", accessibility: String(localized: "mirror.key.left"), key: .arrowLeft, special: true, fixedWidth: 36, height: bottomKeyHeight)
+                repeatableKeyButton(symbol: "arrow.down", accessibility: String(localized: "mirror.key.down"), key: .arrowDown, special: true, fixedWidth: 36, height: bottomKeyHeight)
+                repeatableKeyButton(symbol: "arrow.right", accessibility: String(localized: "mirror.key.right"), key: .arrowRight, special: true, fixedWidth: 36, height: bottomKeyHeight)
             }
         }
     }

@@ -1,5 +1,6 @@
 package dev.trenta.termremote.terminal
 
+import android.content.res.Configuration
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,13 +25,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+private val LocalPcKeyHeight = compositionLocalOf<Dp> { 38.dp }
 
 /** Three-state sticky modifier: off -> one-shot (clears after next key) -> locked. */
 enum class StickyModifierState {
@@ -83,6 +90,10 @@ fun TerminalPcKeyboard(
     var fnMode by remember { mutableStateOf(false) }
     val shifted = modifiers.shift.isActive
     val view = LocalView.current
+    val config = LocalConfiguration.current
+    val compactLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < 500
+    val keyHeight = if (compactLandscape) 28.dp else 38.dp
+    val rowSpacing = if (compactLandscape) 3.dp else 5.dp
 
     fun pressKey(key: TerminalVirtualKey) {
         if (!enabled) return
@@ -96,13 +107,14 @@ fun TerminalPcKeyboard(
         onModifiersChange(next)
     }
 
+    CompositionLocalProvider(LocalPcKeyHeight provides keyHeight) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(palette.keyboardPanel)
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = if (compactLandscape) 3.dp else 6.dp)
             .testTag("mirror.pc_keyboard"),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(rowSpacing),
     ) {
         // Row 0: Esc, Tab, Home, End, PgUp, PgDn, Ins, Del, Fn
         Row(
@@ -310,6 +322,7 @@ fun TerminalPcKeyboard(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -332,7 +345,7 @@ private fun PcKeyButton(
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = modifier
-            .height(38.dp)
+            .height(LocalPcKeyHeight.current)
             .clip(shape)
             .background(bg)
             .border(0.5.dp, palette.keyBorder, shape)
@@ -364,7 +377,7 @@ private fun PcDualLegendKey(
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = modifier
-            .height(38.dp)
+            .height(LocalPcKeyHeight.current)
             .clip(shape)
             .background(palette.keyFill)
             .border(0.5.dp, palette.keyBorder, shape)
@@ -417,7 +430,7 @@ private fun PcModifierButton(
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = modifier
-            .height(38.dp)
+            .height(LocalPcKeyHeight.current)
             .clip(shape)
             .background(bg)
             .border(if (state.isActive) 1.dp else 0.5.dp, borderColor, shape)

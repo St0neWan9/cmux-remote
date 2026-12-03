@@ -19,6 +19,7 @@ struct ConversationTerminalMirrorView: View {
     @State private var imeComposing = false
     @State private var viewportColumns = 44
     @State private var displayRevision = 0
+    @State private var showingStyleSheet = false
 
     private let reflowEngine = GhosttyMobileReflow()
     private var palette: TerminalChromePalette { TerminalChromePalette(theme: themeStore.theme) }
@@ -87,6 +88,9 @@ struct ConversationTerminalMirrorView: View {
             keyboardMode = .none
             modifiers.clearAll()
             model.stop()
+        }
+        .sheet(isPresented: $showingStyleSheet) {
+            TerminalStyleSheet(themeStore: themeStore)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mirror.container")
@@ -259,76 +263,13 @@ struct ConversationTerminalMirrorView: View {
     }
 
     private var themeMenuButton: some View {
-        Menu {
-            Section(String(localized: "mirror.font_size.section")) {
-                ForEach(TerminalThemeStore.fontSizePresets, id: \.self) { size in
-                    Button {
-                        themeStore.fontSize = size
-                    } label: {
-                        let label = "\(Int(size)) pt"
-                        if abs(themeStore.fontSize - size) < 0.5 {
-                            Label(label, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: label)
-                        }
-                    }
-                }
-            }
-            Section(String(localized: "mirror.layout.section")) {
-                Button {
-                    themeStore.reflowEnabled = true
-                } label: {
-                    if themeStore.reflowEnabled {
-                        Label(String(localized: "mirror.layout.reflow"), systemImage: "checkmark")
-                    } else {
-                        Text(String(localized: "mirror.layout.reflow"))
-                    }
-                }
-                Button {
-                    themeStore.reflowEnabled = false
-                } label: {
-                    if !themeStore.reflowEnabled {
-                        Label(String(localized: "mirror.layout.raw"), systemImage: "checkmark")
-                    } else {
-                        Text(String(localized: "mirror.layout.raw"))
-                    }
-                }
-            }
-            Section(String(localized: "mirror.theme.dark_section")) {
-                ForEach(GhosttyTerminalTheme.darkPresets) { preset in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { themeStore.theme = preset }
-                    } label: {
-                        if themeStore.theme.id == preset.id {
-                            Label(preset.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: preset.displayName)
-                        }
-                    }
-                }
-            }
-            Section(String(localized: "mirror.theme.light_section")) {
-                ForEach(GhosttyTerminalTheme.lightPresets) { preset in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) { themeStore.theme = preset }
-                    } label: {
-                        if themeStore.theme.id == preset.id {
-                            Label(preset.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: preset.displayName)
-                        }
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "paintpalette")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.primaryInk)
-                .frame(width: 34, height: 34)
-                .background(palette.pillSurface, in: RoundedRectangle(cornerRadius: 8))
+        dockIconButton(
+            symbol: "paintpalette",
+            label: String(localized: "mirror.theme"),
+            identifier: "mirror.theme"
+        ) {
+            showingStyleSheet = true
         }
-        .accessibilityLabel(String(localized: "mirror.theme"))
-        .accessibilityIdentifier("mirror.theme")
     }
 
     /// Compact IME bar + quick control/arrow keys docked directly above the native iOS IME keyboard.

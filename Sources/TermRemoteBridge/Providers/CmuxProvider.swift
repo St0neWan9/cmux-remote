@@ -84,7 +84,7 @@ public actor CmuxProvider: TerminalProvider {
         let revision = Self.digest(replay.runtimeEpoch) + ":" + Self.digest(replay.bytes)
         return TerminalSnapshot(providerID: identity.id, spaceID: terminal.spaceID, terminalID: terminal.id,
                                 revision: revision, columns: replay.columns, rows: replay.rows,
-                                format: text.isEmpty ? "vt" : "text", text: text, vt: replay.bytes,
+                                format: replay.bytes.isEmpty ? "text" : "vt", text: text, vt: replay.bytes,
                                 truncated: false)
     }
 

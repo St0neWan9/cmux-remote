@@ -16,6 +16,9 @@ final class GhosttyTerminalScrollContainer: UIView {
     private var currentFontSize: CGFloat = 14.0
     private var lastReportedColumns = 0
     private var hasAutoScrolledInitial = false
+    /// Stays true while the reader is following the bottom; cleared immediately when they scroll up.
+    private var userPinnedToBottom = true
+    private var isProgrammaticScroll = false
 
     var computedFitScale: CGFloat {
         let gridWidth = max(1, gridView.intrinsicGridSize.width)
@@ -61,18 +64,32 @@ final class GhosttyTerminalScrollContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize {
-            let wasNearBottom = isNearBottom()
             lastBoundsSize = bounds.size
             reportViewportColumnsIfNeeded()
             syncZoom(fitToWidth: pendingFit, reflowMode: reflowMode, fontSize: currentFontSize, animated: false, forceRecalculate: true)
-            if reflowMode && (wasNearBottom || !hasAutoScrolledInitial) {
+            if reflowMode && (!hasAutoScrolledInitial || userPinnedToBottom) && !isUserInteracting {
+                hasAutoScrolledInitial = true
                 scrollToBottom(animated: false)
             }
         }
     }
 
+    /// Called from `UIScrollViewDelegate` whenever the scroll position changes or user drag ends.
+    func handleScrollPositionChanged() {
+        guard !isProgrammaticScroll, reflowMode else { return }
+        if scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating {
+            // As soon as the user pulls up away from the bottom, stop auto-following.
+            if !isNearBottom(threshold: 28) {
+                userPinnedToBottom = false
+            } else if isNearBottom(threshold: 16) {
+                userPinnedToBottom = true
+            }
+        } else {
+            userPinnedToBottom = isNearBottom(threshold: 24)
+        }
+    }
+
     func syncZoom(fitToWidth: Bool, reflowMode: Bool, fontSize: CGFloat, animated: Bool, forceRecalculate: Bool = false) {
-        let wasNearBottom = isNearBottom()
         let size = gridView.intrinsicGridSize
         let sizeChanged = size != lastGridSize
         let fitChanged = fitToWidth != pendingFit
@@ -92,24 +109,36 @@ final class GhosttyTerminalScrollContainer: UIView {
             let currentScale = scrollView.zoomScale
             gridView.transform = .identity
             gridView.frame = CGRect(origin: .zero, size: size)
-            scrollView.contentSize = size
+            if scrollView.contentSize != size {
+                scrollView.contentSize = size
+            }
             if !reflowMode {
                 scrollView.zoomScale = currentScale
             }
         }
 
         if reflowMode {
-            scrollView.minimumZoomScale = 1.0
-            scrollView.maximumZoomScale = 1.0
+            if abs(scrollView.minimumZoomScale - 1.0) > 0.001 { scrollView.minimumZoomScale = 1.0 }
+            if abs(scrollView.maximumZoomScale - 1.0) > 0.001 { scrollView.maximumZoomScale = 1.0 }
             if abs(scrollView.zoomScale - 1.0) > 0.01 {
                 scrollView.setZoomScale(1.0, animated: false)
             }
-            scrollView.contentSize = size
-            scrollView.contentInset = UIEdgeInsets(top: 26, left: 0, bottom: 12, right: 0)
-            if sizeChanged || modeChanged || forceRecalculate {
-                if !hasAutoScrolledInitial || wasNearBottom || modeChanged {
-                    hasAutoScrolledInitial = true
-                    scrollToBottom(animated: false)
+            if scrollView.contentSize != size {
+                scrollView.contentSize = size
+            }
+            let targetInset = UIEdgeInsets(top: 26, left: 0, bottom: 12, right: 0)
+            if scrollView.contentInset != targetInset {
+                scrollView.contentInset = targetInset
+            }
+            if modeChanged {
+                userPinnedToBottom = true
+            }
+            if (sizeChanged || modeChanged || forceRecalculate), !isUserInteracting {
+                if !hasAutoScrolledInitial || userPinnedToBottom || modeChanged {
+                    if scrollView.bounds.height > 0 && size.height > 0 {
+                        hasAutoScrolledInitial = true
+                        scrollToBottom(animated: false)
+                    }
                 }
             }
             return
@@ -159,10 +188,16 @@ final class GhosttyTerminalScrollContainer: UIView {
         scrollView.contentInset = UIEdgeInsets(top: 26, left: horizontalInset, bottom: 12, right: horizontalInset)
     }
 
-    private func isNearBottom() -> Bool {
-        let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.contentInset.bottom
+    private var isUserInteracting: Bool {
+        scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+    }
+
+    private func isNearBottom(threshold: CGFloat = 28) -> Bool {
         let contentBottom = scrollView.contentSize.height
-        return contentBottom <= scrollView.bounds.height || (contentBottom - visibleBottom) <= 48
+        let availableHeight = scrollView.bounds.height - scrollView.contentInset.top - scrollView.contentInset.bottom
+        if contentBottom <= availableHeight { return true }
+        let visibleBottom = scrollView.contentOffset.y + scrollView.bounds.height - scrollView.contentInset.bottom
+        return (contentBottom - visibleBottom) <= threshold
     }
 
     private func scrollToBottom(animated: Bool) {
@@ -170,7 +205,9 @@ final class GhosttyTerminalScrollContainer: UIView {
             -scrollView.contentInset.top,
             scrollView.contentSize.height - scrollView.bounds.height + scrollView.contentInset.bottom
         )
+        isProgrammaticScroll = true
         scrollView.setContentOffset(CGPoint(x: -scrollView.contentInset.left, y: maxOffsetY), animated: animated)
+        isProgrammaticScroll = false
     }
 
     private func reportViewportColumnsIfNeeded() {
