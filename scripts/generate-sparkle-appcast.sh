@@ -45,6 +45,7 @@ printf '%s\n' "$CMUX_REMOTE_SPARKLE_PRIVATE_KEY" > "$key_file"
   --ed-key-file "$key_file" \
   --download-url-prefix "https://github.com/$repo/releases/download/v$version/" \
   --link "https://github.com/$repo/releases/tag/v$version" \
+  --embed-release-notes \
   --maximum-deltas 3 \
   --maximum-versions 1 \
   -o "$dist/appcast.xml" \
