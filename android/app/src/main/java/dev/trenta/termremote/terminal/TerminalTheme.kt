@@ -97,7 +97,8 @@ data class TerminalRgb(val r: Int, val g: Int, val b: Int) {
         val themeIsLight = forTerminalBackground.relativeLuminance >= 0.45
         if (themeIsLight && relativeLuminance < 0.25) {
             if (s < 0.22) {
-                val amount = (0.07 + l * 0.14).coerceIn(0.07, 0.13)
+                if (l < 0.08) return forTerminalBackground
+                val amount = (0.055 + l * 0.11).coerceIn(0.055, 0.10)
                 return forTerminalBackground.blended(TerminalRgb(0x000000), amount)
             }
             val liftedL = (0.93 - l * 0.22).coerceIn(0.85, 0.93)

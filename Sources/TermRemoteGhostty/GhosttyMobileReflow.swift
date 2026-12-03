@@ -19,6 +19,10 @@ public struct GhosttyMobileReflow: Sendable {
         }
         guard lastUsefulRow >= 0 else { return frame }
 
+        // Resolve TUI composer cursor when a cursor-less VT dump (like Rex `format: "vt"`)
+        // leaves the hardware cursor parked on the bottom status bar instead of the `>` / `❯` input box.
+        let resolvedCursor = resolveComposerCursor(in: frame, lastUsefulRow: lastUsefulRow)
+
         var outputRows: [[GhosttyTerminalCell]] = []
         outputRows.reserveCapacity(lastUsefulRow + 12)
         var mappedCursorX: Int?
@@ -26,7 +30,7 @@ public struct GhosttyMobileReflow: Sendable {
 
         for rowIdx in 0...lastUsefulRow {
             let sourceRow = frame.grid[rowIdx]
-            let cursorCol: Int? = (frame.cursorVisible && frame.cursorY == rowIdx) ? frame.cursorX : nil
+            let cursorCol: Int? = (resolvedCursor.visible && resolvedCursor.y == rowIdx) ? resolvedCursor.x : nil
 
             let trimmed = trimTrailingBlank(sourceRow, preservingThroughCol: cursorCol, defaultBg: frame.defaultBackground)
             if trimmed.isEmpty {
@@ -65,8 +69,22 @@ public struct GhosttyMobileReflow: Sendable {
                 continue
             }
 
-            // 3. Claude Code framed interior lines (`│ ... │`) — strip trailing padded right border so wrapping stays clean.
-            let prepared = stripTrailingBoxPipeIfNeeded(trimmed, sourceColumns: frame.columns, targetColumns: targetCols, cursorCol: cursorCol)
+            // 3. Claude Code framed/scrollbar interior lines (`│ ... │` or far-right `│`) — strip right border & shaded padding.
+            let prepared = stripTrailingBoxPipeIfNeeded(
+                trimmed,
+                sourceColumns: frame.columns,
+                targetColumns: targetCols,
+                cursorCol: cursorCol,
+                defaultBg: frame.defaultBackground
+            )
+            if prepared.isEmpty {
+                if let cursorCol {
+                    mappedCursorY = outputRows.count
+                    mappedCursorX = min(cursorCol, max(0, targetCols - 1))
+                }
+                outputRows.append([])
+                continue
+            }
 
             // 4. Split left/right status bar (e.g., `? for shortcuts        auto · Gemini 4 Neon · high`).
             // Always keep split status bars on ONE clean line: shrink gap down to 1 space, and if still
@@ -140,7 +158,7 @@ public struct GhosttyMobileReflow: Sendable {
             defaultForeground: frame.defaultForeground,
             defaultBackground: frame.defaultBackground,
             cursorColor: frame.cursorColor,
-            cursorVisible: frame.cursorVisible && mappedCursorX != nil && mappedCursorY != nil,
+            cursorVisible: resolvedCursor.visible && mappedCursorX != nil && mappedCursorY != nil,
             cursorX: mappedCursorX,
             cursorY: mappedCursorY,
             cursorShape: frame.cursorShape,
@@ -205,7 +223,7 @@ public struct GhosttyMobileReflow: Sendable {
 
     private func rowHasVisibleContent(_ row: [GhosttyTerminalCell]) -> Bool {
         row.contains { cell in
-            cell.width > 0 && (!isEmptyChar(cell.text) || cell.hasExplicitBackground || cell.isInverse)
+            cell.width > 0 && (!isEmptyChar(cell.text) || cell.isInverse)
         }
     }
 
@@ -216,6 +234,8 @@ public struct GhosttyMobileReflow: Sendable {
     ) -> [GhosttyTerminalCell] {
         var end = row.count
         let minEnd = preservingThroughCol.map { min(row.count, $0 + 1) } ?? 0
+
+        // Pass 1: trim default-background trailing blank cells.
         while end > minEnd {
             let c = row[end - 1]
             if c.width == 0 {
@@ -229,6 +249,39 @@ public struct GhosttyMobileReflow: Sendable {
                 break
             }
         }
+
+        // Pass 2: trim long runs (>= 3 cells) of trailing uniform-background blank padding
+        // (e.g., Claude Code full-width shaded user-message rows padded with 100+ spaces),
+        // while keeping tight 1-2 space inline badge padding (` 终端模式 VT `) intact.
+        if end > minEnd {
+            var scan = end
+            let tailBg = row[end - 1].background
+            var blankRun = 0
+            while scan > minEnd {
+                let c = row[scan - 1]
+                if c.width == 0 {
+                    scan -= 1
+                    continue
+                }
+                if isEmptyChar(c.text) && c.hasExplicitBackground && c.background == tailBg && !c.isInverse {
+                    blankRun += Int(c.width)
+                    scan -= 1
+                } else {
+                    break
+                }
+            }
+            if blankRun >= 3 {
+                // If the entire row was shaded whitespace with no visible text, collapse it to empty.
+                let hasVisibleBefore = row[0..<scan].contains { $0.width > 0 && (!isEmptyChar($0.text) || $0.isInverse) }
+                if !hasVisibleBefore {
+                    end = minEnd
+                } else {
+                    // Leave 1 trailing shaded space for crisp pill padding if present, strip the rest.
+                    end = min(end, max(minEnd, scan + 1))
+                }
+            }
+        }
+
         return end == row.count ? row : Array(row.prefix(end))
     }
 
@@ -261,25 +314,120 @@ public struct GhosttyMobileReflow: Sendable {
         _ cells: [GhosttyTerminalCell],
         sourceColumns: Int,
         targetColumns: Int,
-        cursorCol: Int?
+        cursorCol: Int?,
+        defaultBg: GhosttyRGB
     ) -> [GhosttyTerminalCell] {
         guard cells.count >= 4 else { return cells }
-        let firstNonBlank = cells.first { $0.width > 0 && !isEmptyChar($0.text) }
-        guard let firstNonBlank, isVerticalPipe(firstNonBlank.text),
-              let last = cells.last, isVerticalPipe(last.text) else { return cells }
-        // Only strip the closing right border if the box was wider than our mobile viewport.
+        guard let last = cells.last, isVerticalPipe(last.text) else { return cells }
         guard visualWidth(cells) > targetColumns || sourceColumns > targetColumns else { return cells }
-        var trimmed = Array(cells.dropLast())
-        let minEnd = cursorCol.map { min(trimmed.count, $0 + 1) } ?? 0
-        while trimmed.count > minEnd {
-            let c = trimmed[trimmed.count - 1]
-            if c.width > 0 && isEmptyChar(c.text) && !c.hasExplicitBackground && !c.isInverse {
-                trimmed.removeLast()
+
+        let firstNonBlank = cells.first { $0.width > 0 && !isEmptyChar($0.text) }
+        let hasLeadingPipe = firstNonBlank.map { isVerticalPipe($0.text) } ?? false
+
+        // Count whitespace padding immediately preceding the trailing vertical pipe (default or shaded bg).
+        var idx = cells.count - 2
+        var spacesBeforePipe = 0
+        while idx >= 0 {
+            let c = cells[idx]
+            if c.width == 0 {
+                idx -= 1
+                continue
+            }
+            if isEmptyChar(c.text) && !c.isInverse {
+                spacesBeforePipe += Int(c.width)
+                idx -= 1
             } else {
                 break
             }
         }
-        return trimmed
+
+        // Strip far-right box border / Claude Code right-edge scrollbar when framed or separated by >= 6 blanks.
+        guard hasLeadingPipe || spacesBeforePipe >= 6 else { return cells }
+        let withoutPipe = Array(cells.dropLast())
+        return trimTrailingBlank(withoutPipe, preservingThroughCol: cursorCol, defaultBg: defaultBg)
+    }
+
+    /// Detects when a TUI frame (Claude Code / Antigravity) has its hardware cursor parked at the end
+    /// of the bottom status bar (typical of cursor-less `rex capture --format=vt` dumps) or hidden while
+    /// an active `>` / `❯` composer row sits between two horizontal dividers above the status bar.
+    private func resolveComposerCursor(
+        in frame: GhosttyTerminalFrame,
+        lastUsefulRow: Int
+    ) -> (visible: Bool, x: Int?, y: Int?) {
+        // Locate a bottom composer region framed by two horizontal dividers (`────` ... `>` / `❯` ... `────`).
+        let searchStart = max(0, lastUsefulRow - 12)
+        var lowerDividerRow: Int?
+        var upperDividerRow: Int?
+        for r in stride(from: lastUsefulRow, through: searchStart, by: -1) {
+            let trimmed = trimTrailingBlank(frame.grid[r], preservingThroughCol: nil, defaultBg: frame.defaultBackground)
+            if fullWidthDividerTemplate(trimmed) != nil {
+                if lowerDividerRow == nil {
+                    lowerDividerRow = r
+                } else {
+                    upperDividerRow = r
+                    break
+                }
+            }
+        }
+
+        guard let lowerDiv = lowerDividerRow, let upperDiv = upperDividerRow, lowerDiv - upperDiv >= 2 else {
+            return (frame.cursorVisible, frame.cursorX, frame.cursorY)
+        }
+
+        // Look for an Antigravity `>` or Claude Code `❯` composer prompt row between the two dividers.
+        var promptRow: Int?
+        var promptLastNonBlankCol: Int?
+        var composerHasInverseCursor = false
+        for r in (upperDiv + 1)..<lowerDiv {
+            let row = frame.grid[r]
+            if row.contains(where: { $0.isInverse }) {
+                composerHasInverseCursor = true
+            }
+            let firstNonBlank = row.enumerated().first { $0.element.width > 0 && !isEmptyChar($0.element.text) }
+            if promptRow == nil, let first = firstNonBlank, first.element.text == ">" || first.element.text == "❯" {
+                promptRow = r
+            }
+            if promptRow != nil {
+                if let lastIdx = row.lastIndex(where: { $0.width > 0 && !isEmptyChar($0.text) }) {
+                    promptRow = r
+                    let span = Int(row[lastIdx].width)
+                    promptLastNonBlankCol = lastIdx + span
+                }
+            }
+        }
+
+        guard let activeComposerRow = promptRow else {
+            return (frame.cursorVisible, frame.cursorX, frame.cursorY)
+        }
+
+        // Is the current hardware cursor already inside the composer? If so, trust it directly.
+        if frame.cursorVisible, let cy = frame.cursorY, cy > upperDiv && cy < lowerDiv {
+            return (true, frame.cursorX, cy)
+        }
+
+        // If the hardware cursor is sitting below the lower divider (on the status bar!) or hidden:
+        let cursorStuckOnStatusBar = frame.cursorVisible && (frame.cursorY ?? -1) >= lowerDiv
+        guard cursorStuckOnStatusBar || !frame.cursorVisible else {
+            return (frame.cursorVisible, frame.cursorX, frame.cursorY)
+        }
+
+        // If Ink/React already drew a real inverse-video cursor inside the composer, hide the bogus status-bar cursor.
+        if composerHasInverseCursor {
+            return (false, nil, nil)
+        }
+
+        // Otherwise place the cursor neatly inside the composer right after the prompt/typed text.
+        let promptCells = frame.grid[activeComposerRow]
+        let firstNonBlankIdx = promptCells.firstIndex { $0.width > 0 && !isEmptyChar($0.text) } ?? 0
+        let lastCol = promptLastNonBlankCol ?? (firstNonBlankIdx + 1)
+        let targetCol: Int
+        if lastCol <= firstNonBlankIdx + 1 {
+            // Empty composer (`> ` or `❯ `): place after prompt + 1 space.
+            targetCol = min(max(0, promptCells.count - 1), firstNonBlankIdx + 2)
+        } else {
+            targetCol = min(max(0, promptCells.count - 1), lastCol)
+        }
+        return (true, targetCol, activeComposerRow)
     }
 
     private func splitStatusSegments(

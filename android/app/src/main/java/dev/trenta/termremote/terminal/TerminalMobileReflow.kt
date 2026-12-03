@@ -30,14 +30,16 @@ class TerminalMobileReflow {
         }
         if (lastMeaningfulRow < 0) return frame
 
+        val resolvedCursor = resolveComposerCursor(frame, lastMeaningfulRow)
+
         val outputRows = ArrayList<List<TerminalCell>>()
-        var mappedCursorX = frame.cursorX.coerceIn(0, targetCols - 1)
+        var mappedCursorX = (resolvedCursor.x ?: frame.cursorX).coerceIn(0, targetCols - 1)
         var mappedCursorY = 0
         var cursorMapped = false
 
         for (r in 0..lastMeaningfulRow) {
             val row = sliceRow(frame, r)
-            val cursorCol: Int? = if (frame.cursorVisible && frame.cursorY == r) frame.cursorX else null
+            val cursorCol: Int? = if (resolvedCursor.visible && resolvedCursor.y == r) resolvedCursor.x else null
 
             // 1. Full-width horizontal divider (Antigravity composer / section rules)
             val divider = fullWidthDividerTemplate(row)
@@ -70,9 +72,9 @@ class TerminalMobileReflow {
                 continue
             }
 
-            // Trim trailing blanks while preserving cursor position
-            val trimmedEnd = lastNonBlankIndex(row, cursorCol)
-            if (trimmedEnd < 0) {
+            // Trim trailing blanks (including long uniform-bg shaded padding from Claude Code bubbles)
+            var content = trimTrailingBlank(row, cursorCol)
+            if (content.isEmpty()) {
                 if (cursorCol != null) {
                     mappedCursorX = 0
                     mappedCursorY = outputRows.size
@@ -82,10 +84,18 @@ class TerminalMobileReflow {
                 continue
             }
 
-            var content = row.subList(0, trimmedEnd + 1)
-            // Strip Claude Code's far-right padded closing `│` when the row exceeds mobile width
-            if (content.size > targetCols) {
-                content = stripFarRightBoxBorder(content)
+            // Strip Claude Code's far-right padded closing `│` or right-edge scrollbar when wider than mobile
+            if (content.size > targetCols || frame.columns > targetCols) {
+                content = stripFarRightBoxBorder(content, cursorCol)
+                if (content.isEmpty()) {
+                    if (cursorCol != null) {
+                        mappedCursorX = 0
+                        mappedCursorY = outputRows.size
+                        cursorMapped = true
+                    }
+                    outputRows.add(List(targetCols) { blankCell })
+                    continue
+                }
             }
 
             // 3. Split left/right status bar (wide internal gap >= 6 blanks): always keep on 1 single line.
@@ -171,7 +181,7 @@ class TerminalMobileReflow {
             cells = flatCells,
             cursorX = if (cursorMapped) mappedCursorX.coerceIn(0, targetCols - 1) else 0,
             cursorY = if (cursorMapped) mappedCursorY.coerceIn(0, finalRows - 1) else finalRows - 1,
-            cursorVisible = frame.cursorVisible,
+            cursorVisible = resolvedCursor.visible && cursorMapped,
             defaultFg = frame.defaultFg,
             defaultBg = frame.defaultBg,
             cursorColor = frame.cursorColor,
@@ -192,21 +202,57 @@ class TerminalMobileReflow {
     }
 
     private fun isRowMeaningful(row: List<TerminalCell>): Boolean =
-        row.any { !isBlank(it) && it.width > 0 }
+        row.any { it.width > 0 && ((it.text.isNotEmpty() && it.text != " ") || it.isInverse) }
 
-    private fun lastNonBlankIndex(row: List<TerminalCell>, cursorCol: Int?): Int {
-        var last = -1
-        for (i in row.indices.reversed()) {
-            val cell = row[i]
-            if (!isBlank(cell) || cell.width == 0) {
-                last = i
+    private fun trimTrailingBlank(row: List<TerminalCell>, cursorCol: Int?): List<TerminalCell> {
+        var end = row.size
+        val minEnd = cursorCol?.let { min(row.size, it + 1) } ?: 0
+
+        while (end > minEnd) {
+            val cell = row[end - 1]
+            if (cell.width == 0) {
+                end--
+                continue
+            }
+            if (isBlank(cell)) {
+                end--
+            } else {
                 break
             }
         }
-        if (cursorCol != null) {
-            last = max(last, min(cursorCol, row.lastIndex))
+
+        // Trim long runs (>= 3 cells) of uniform-bg shaded whitespace (Claude Code full-row bubbles)
+        if (end > minEnd) {
+            var scan = end
+            val tailBg = row[end - 1].bg
+            var blankRun = 0
+            while (scan > minEnd) {
+                val cell = row[scan - 1]
+                if (cell.width == 0) {
+                    scan--
+                    continue
+                }
+                val emptyText = cell.text.isEmpty() || cell.text == " "
+                if (emptyText && !cell.isDefaultBg && cell.bg == tailBg && !cell.isInverse) {
+                    blankRun += cell.width
+                    scan--
+                } else {
+                    break
+                }
+            }
+            if (blankRun >= 3) {
+                val hasVisibleBefore = row.subList(0, scan).any {
+                    it.width > 0 && ((it.text.isNotEmpty() && it.text != " ") || it.isInverse)
+                }
+                end = if (!hasVisibleBefore) {
+                    minEnd
+                } else {
+                    min(end, max(minEnd, scan + 1))
+                }
+            }
         }
-        return last
+
+        return if (end <= 0) emptyList() else row.subList(0, end)
     }
 
     private fun fullWidthDividerTemplate(row: List<TerminalCell>): TerminalCell? {
@@ -259,19 +305,95 @@ class TerminalMobileReflow {
         return fill?.let { BoxBorder(left = left, fill = it, right = right, leadingSpaces = firstIdx) }
     }
 
-    private fun stripFarRightBoxBorder(row: List<TerminalCell>): List<TerminalCell> {
+    private fun stripFarRightBoxBorder(row: List<TerminalCell>, cursorCol: Int?): List<TerminalCell> {
         val last = row.lastOrNull() ?: return row
         if (last.text != "│" && last.text != "┃" && last.text != "║") return row
+        val firstNonBlank = row.firstOrNull { it.width > 0 && it.text.isNotEmpty() && it.text != " " }
+        val hasLeadingPipe = firstNonBlank?.text in setOf("│", "┃", "║")
         var i = row.size - 2
         var blanksBefore = 0
-        while (i >= 0 && isBlank(row[i])) {
-            blanksBefore++
-            i--
+        while (i >= 0) {
+            val cell = row[i]
+            if (cell.width == 0) {
+                i--
+                continue
+            }
+            val emptyText = cell.text.isEmpty() || cell.text == " "
+            if (emptyText && !cell.isInverse) {
+                blanksBefore += cell.width
+                i--
+            } else {
+                break
+            }
         }
-        if (blanksBefore >= 6 && i >= 0) {
-            return row.subList(0, i + 1)
+        if (hasLeadingPipe || blanksBefore >= 6) {
+            return trimTrailingBlank(row.subList(0, row.size - 1), cursorCol)
         }
         return row
+    }
+
+    private data class ResolvedCursor(val visible: Boolean, val x: Int?, val y: Int?)
+
+    private fun resolveComposerCursor(frame: TerminalFrame, lastMeaningfulRow: Int): ResolvedCursor {
+        val searchStart = max(0, lastMeaningfulRow - 12)
+        var lowerDiv: Int? = null
+        var upperDiv: Int? = null
+        for (r in lastMeaningfulRow downTo searchStart) {
+            val row = sliceRow(frame, r)
+            if (fullWidthDividerTemplate(row) != null) {
+                if (lowerDiv == null) {
+                    lowerDiv = r
+                } else {
+                    upperDiv = r
+                    break
+                }
+            }
+        }
+        if (lowerDiv == null || upperDiv == null || lowerDiv - upperDiv < 2) {
+            return ResolvedCursor(frame.cursorVisible, frame.cursorX, frame.cursorY)
+        }
+
+        var promptRow: Int? = null
+        var promptLastCol: Int? = null
+        var composerHasInverse = false
+        for (r in (upperDiv + 1) until lowerDiv) {
+            val row = sliceRow(frame, r)
+            if (row.any { it.isInverse }) composerHasInverse = true
+            val firstNonBlank = row.withIndex().firstOrNull { it.value.width > 0 && it.value.text.isNotEmpty() && it.value.text != " " }
+            if (promptRow == null && firstNonBlank != null && (firstNonBlank.value.text == ">" || firstNonBlank.value.text == "❯")) {
+                promptRow = r
+            }
+            if (promptRow != null) {
+                val lastIdx = row.indexOfLast { it.width > 0 && it.text.isNotEmpty() && it.text != " " }
+                if (lastIdx >= 0) {
+                    promptRow = r
+                    promptLastCol = lastIdx + row[lastIdx].width
+                }
+            }
+        }
+        val activeRow = promptRow ?: return ResolvedCursor(frame.cursorVisible, frame.cursorX, frame.cursorY)
+
+        if (frame.cursorVisible && frame.cursorY in (upperDiv + 1) until lowerDiv) {
+            return ResolvedCursor(true, frame.cursorX, frame.cursorY)
+        }
+
+        val stuckOnStatus = frame.cursorVisible && frame.cursorY >= lowerDiv
+        if (!stuckOnStatus && frame.cursorVisible) {
+            return ResolvedCursor(frame.cursorVisible, frame.cursorX, frame.cursorY)
+        }
+        if (composerHasInverse) {
+            return ResolvedCursor(false, null, null)
+        }
+
+        val cells = sliceRow(frame, activeRow)
+        val firstIdx = cells.indexOfFirst { it.width > 0 && it.text.isNotEmpty() && it.text != " " }.coerceAtLeast(0)
+        val lastCol = promptLastCol ?: (firstIdx + 1)
+        val targetCol = if (lastCol <= firstIdx + 1) {
+            min(max(0, cells.size - 1), firstIdx + 2)
+        } else {
+            min(max(0, cells.size - 1), lastCol)
+        }
+        return ResolvedCursor(true, targetCol, activeRow)
     }
 
     private data class SplitBar(

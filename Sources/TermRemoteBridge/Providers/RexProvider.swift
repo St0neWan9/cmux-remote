@@ -248,7 +248,17 @@ public actor RexProvider: TerminalProvider {
             let size = try? await client.request("com.superlogical.terminal.size", [
                 "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
             ])
-            let vtData = await readBoundedTailVT(ref: ref)
+            let modes = try? await client.request("com.superlogical.terminal.modes", [
+                "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
+            ])
+            let cursorVisible = modes?["modes"].array?.first(where: {
+                $0["name"].string == "cursor_visible" || $0["number"].int == 25
+            })?["set"].bool
+            var vtData = await readBoundedTailVT(ref: ref)
+            if cursorVisible == false, var data = vtData {
+                data.append(Data("\u{1b}[?25l".utf8))
+                vtData = data
+            }
             // Keep combined JSON (plain text + base64 VT) comfortably under the 1 MiB LinkFrame limit.
             if vtData != nil, content.utf8.count > 131_072 {
                 content = Self.tailUTF8(content, maxBytes: 131_072)

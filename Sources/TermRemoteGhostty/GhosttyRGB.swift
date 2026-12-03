@@ -73,8 +73,13 @@ public struct GhosttyRGB: Sendable, Equatable, Hashable {
 
         if themeIsLight && relativeLuminance < 0.25 {
             if s < 0.22 {
-                // Dark neutral highlight (e.g. #262626–#4E4E4E, 48;5;236) -> soft warm/cool light-mode chip.
-                let amount = min(max(0.07 + l * 0.14, 0.07), 0.13)
+                // Near-black backgrounds (e.g. #000000–#141414 emitted instead of SGR 49 default)
+                // should disappear cleanly into the light terminal canvas rather than turning gray.
+                if l < 0.08 {
+                    return themeBg
+                }
+                // Dark neutral highlight (e.g. #262626–#4E4E4E, 48;5;236) -> soft desktop light-mode chip.
+                let amount = min(max(0.055 + l * 0.11, 0.055), 0.10)
                 return themeBg.blended(toward: GhosttyRGB(hex: 0x000000), amount: amount)
             }
             // Dark tinted highlight (e.g. diff green/red/blue badge) -> soft desktop light-mode pastel.

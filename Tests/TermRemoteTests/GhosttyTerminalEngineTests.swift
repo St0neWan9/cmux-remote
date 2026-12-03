@@ -172,5 +172,42 @@ import TermRemoteGhostty
         // On dark themes, 48;5;236 stays its native subtle dark surface.
         let darkBg = GhosttyTerminalTheme.ghosttyDark.background
         #expect(codeChipBg.adaptedBackground(forTerminalBackground: darkBg) == codeChipBg)
+
+        // Near-black explicit dark backgrounds (#000000) disappear into light canvas instead of turning gray.
+        #expect(GhosttyRGB(hex: 0x000000).adaptedBackground(forTerminalBackground: paperBg) == paperBg)
+    }
+
+    @Test func trimsClaudeShadedBlankPaddingAndResolvesComposerCursor() throws {
+        let engine = try GhosttyTerminalEngine(columns: 161, rows: 12, theme: .paperLight)
+        let rule = String(repeating: "─", count: 161)
+        // Claude Code shaded user-prompt row padded to 161 cols + far-right `│`, followed by an empty shaded row,
+        // and a bottom composer framed between two dividers while EOF cursor sits on the status bar below.
+        let shadedRow = "\u{1b}[48;5;237m 1. finance 客户端测试" + String(repeating: " ", count: 137) + "│\u{1b}[0m"
+        let emptyShadedRow = "\u{1b}[48;5;237m" + String(repeating: " ", count: 161) + "\u{1b}[0m"
+        let vt = "\u{1b}[2J\u{1b}[H" + [
+            shadedRow,
+            emptyShadedRow,
+            rule,
+            "❯ hello",
+            rule,
+            "▸▸ bypass permissions on (shift+tab to cycle)"
+        ].joined(separator: "\r\n")
+
+        let wide = engine.loadSnapshot(columns: 161, rows: 12, vt: Data(vt.utf8), fallbackText: "")
+        // Hardware cursor landed at EOF on row 5 (status bar).
+        #expect(wide.cursorY == 5)
+
+        let mobile = GhosttyMobileReflow().reflow(wide, targetColumns: 42)
+        // Row 0: shaded prompt does NOT wrap into 3 gray blank blocks, and far-right `│` is stripped
+        // (total 7 rows because the 46-col bottom notice wraps once at 42 cols).
+        #expect(mobile.rows == 7)
+        #expect(mobile.grid[0].count <= 26)
+        #expect(!mobile.grid[0].contains { $0.text == "│" })
+        // Row 1: empty shaded spacer collapses to empty (no gray blank rows).
+        #expect(mobile.grid[1].isEmpty)
+        // Cursor moved out of status bar (row 5) into the `❯ hello` composer (row 3, right after `hello`).
+        #expect(mobile.cursorVisible)
+        #expect(mobile.cursorY == 3)
+        #expect(mobile.cursorX == 7)
     }
 }

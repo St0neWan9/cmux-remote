@@ -108,6 +108,37 @@ class TerminalVtEngineTest {
     }
 
     @Test
+    fun trimsClaudeShadedBlankPaddingAndResolvesComposerCursor() {
+        val engine = TerminalVtEngine(columns = 161, rows = 12, theme = TerminalTheme.paperLight)
+        val rule = "─".repeat(161)
+        val shadedRow = "\u001b[48;5;237m 1. finance 客户端测试" + " ".repeat(137) + "│\u001b[0m"
+        val emptyShaded = "\u001b[48;5;237m" + " ".repeat(161) + "\u001b[0m"
+        val vt = "\u001b[2J\u001b[H" + listOf(
+            shadedRow,
+            emptyShaded,
+            rule,
+            "❯ hello",
+            rule,
+            "▸▸ bypass permissions on (shift+tab to cycle)",
+        ).joinToString("\r\n")
+
+        engine.feed(vt.toByteArray(StandardCharsets.UTF_8))
+        val wide = engine.snapshot()
+        assertEquals(5, wide.cursorY)
+
+        val mobile = TerminalMobileReflow().reflow(wide, targetColumns = 42)
+        // 7 rows (the status bar wraps once to 2 lines because 46 > 42), NO 3-line gray blank blocks!
+        assertTrue("Expected compact rows <= 7, got ${mobile.rows}", mobile.rows <= 7)
+        // Row 1 (empty shaded spacer) has default background cells (not shaded gray blocks)
+        val row1HasShaded = (0 until mobile.columns).any { c -> !mobile.cells[1 * mobile.columns + c].isDefaultBg }
+        assertFalse(row1HasShaded)
+        // Cursor moved out of status bar into `❯ hello` composer at row 3, col 7
+        assertTrue(mobile.cursorVisible)
+        assertEquals(3, mobile.cursorY)
+        assertEquals(7, mobile.cursorX)
+    }
+
+    @Test
     fun encodesPcKeysAppCursorAndBracketedPaste() {
         val engine = TerminalVtEngine(columns = 80, rows = 24)
         assertEquals("\u001b[A", engine.encodeKey(TerminalVirtualKey.ARROW_UP))
