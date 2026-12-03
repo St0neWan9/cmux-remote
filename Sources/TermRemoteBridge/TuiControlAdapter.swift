@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import TermRemoteCore
 
 /// Adapts one local daemon to existing phone domain operations, without desktop/UI coupling.
@@ -558,4 +559,142 @@ public actor TuiControlAdapter: CmuxControlling {
     }
     private func stale() -> BridgeError { BridgeError("stale_binding", "This daemon Agent no longer has its verified terminal/workspace binding.", status: 409) }
     private func unsupported() -> BridgeError { BridgeError("unsupported", "This operation is not supported by the daemon backend.", status: 422) }
+
+    /// Lists this daemon's workspaces as provider spaces for `/v3` terminal mirroring.
+    public func mirrorSpaces(providerID: String) async throws -> [SpaceDescriptor] {
+        let current = try await snapshot()
+        return current.occupiedWorkspaces.compactMap { row in
+            guard let id = row["id"].string?.lowercased(), UUID(uuidString: id) != nil else { return nil }
+            let title = row["title"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SpaceDescriptor(id: id, providerID: providerID, title: title.flatMap { $0.isEmpty ? nil : $0 } ?? id, kind: "workspace")
+        }
+    }
+
+    /// Lists terminals belonging to one daemon workspace.
+    public func mirrorTerminals(spaceID: String, providerID: String) async throws -> [TerminalDescriptor] {
+        let current = try await snapshot()
+        let key = spaceID.lowercased()
+        return current.terminalEntries.filter { $0.workspaceID == key }.map { entry in
+            TerminalDescriptor(
+                id: entry.surfaceID,
+                providerID: providerID,
+                spaceID: entry.workspaceID,
+                title: entry.title,
+                kind: "terminal",
+                workingDirectory: entry.cwd,
+                state: entry.running ? "running" : "exited",
+                layoutID: entry.paneID
+            )
+        }
+    }
+
+    /// Finds one terminal descriptor by its published UUID, if owned by this daemon.
+    public func mirrorTerminal(_ terminalID: String, providerID: String) async throws -> TerminalDescriptor? {
+        let current = try await snapshot()
+        let key = terminalID.lowercased()
+        guard let entry = current.terminalEntries.first(where: { $0.surfaceID == key }) else { return nil }
+        return TerminalDescriptor(
+            id: entry.surfaceID,
+            providerID: providerID,
+            spaceID: entry.workspaceID,
+            title: entry.title,
+            kind: "terminal",
+            workingDirectory: entry.cwd,
+            state: entry.running ? "running" : "exited",
+            layoutID: entry.paneID
+        )
+    }
+
+    /// Captures a bounded VT + text snapshot of one running daemon terminal.
+    public func mirrorSnapshot(terminalID: String, providerID: String) async throws -> TerminalSnapshot? {
+        let current = try await snapshot()
+        let key = terminalID.lowercased()
+        guard let entry = current.terminalEntries.first(where: { $0.surfaceID == key }) else { return nil }
+        guard entry.running else {
+            throw BridgeError("mirror_unsupported", "Only a running terminal can be mirrored.", status: 422)
+        }
+        let selectors = current.selectors(workspace: entry.workspace, terminal: entry.terminal)
+        var columns = 80
+        var rows = 24
+        var vtData: Data?
+        if let statePayload = try? await client.resource("terminal.state.read", params: selectors, idempotencyKey: nil),
+           let cols = statePayload["cols"].int, (1...500).contains(cols),
+           let rws = statePayload["rows"].int, (1...200).contains(rws),
+           let encoded = statePayload["state_base64"].string, encoded.utf8.count <= 1_398_104,
+           let raw = Data(base64Encoded: encoded), raw.count <= ProviderDirectory.maximumScreenBytes {
+            columns = cols
+            rows = rws
+            vtData = raw
+        }
+        var text = ""
+        if let screen = try? await client.resource("terminal.screen.read", params: selectors, idempotencyKey: nil),
+           let plain = screen["text"].string, plain.utf8.count <= ProviderDirectory.maximumScreenBytes {
+            text = plain
+        }
+        guard vtData != nil || !text.isEmpty else {
+            throw BridgeError("mirror_unsupported", "The daemon terminal screen could not be read.", status: 422)
+        }
+        let revisionInput = vtData ?? Data(text.utf8)
+        let digest = SHA256.hash(data: revisionInput).map { String(format: "%02x", $0) }.joined()
+        return TerminalSnapshot(
+            providerID: providerID,
+            spaceID: entry.workspaceID,
+            terminalID: entry.surfaceID,
+            revision: "\(columns)x\(rows):\(digest)",
+            columns: columns,
+            rows: rows,
+            format: vtData == nil ? "text" : "vt",
+            text: text,
+            vt: vtData,
+            truncated: false
+        )
+    }
+
+    /// Sends bounded raw input to a running daemon terminal under the shared mutation ledger.
+    public func mirrorSend(
+        _ input: TerminalInputRequest,
+        clientID: String,
+        terminalID: String,
+        providerID: String,
+        mutations: MutationLedger,
+        authorize: @Sendable () async throws -> Void
+    ) async throws -> MutationReceipt? {
+        let current = try await snapshot()
+        let key = terminalID.lowercased()
+        guard let entry = current.terminalEntries.first(where: { $0.surfaceID == key }) else { return nil }
+        guard entry.running else {
+            throw BridgeError("stale_binding", "This daemon terminal is no longer running.", status: 409)
+        }
+        let text = input.submit == true ? input.text + "\r" : input.text
+        guard !text.isEmpty, text.utf8.count <= ProviderDirectory.maximumInputBytes else {
+            throw BridgeError("invalid_input", "Terminal input must be non-empty and bounded.", status: 400)
+        }
+        let payload: JSONValue = .object(["text": .string(text), "submit": .bool(input.submit == true)])
+        let fingerprint = try MutationLedger.fingerprint(action: "tui.terminal.input", resource: providerID + ":" + key, payload: payload)
+        if let prior = try await mutations.prior(clientID: clientID, operationID: input.operationID, fingerprint: fingerprint) {
+            try await authorize()
+            guard let receipt = prior.receipt else {
+                throw BridgeError("outcome_unknown", "The previous terminal input outcome is unknown.", status: 409)
+            }
+            return receipt
+        }
+        try await authorize()
+        if try await mutations.begin(clientID: clientID, operationID: input.operationID, fingerprint: fingerprint, workspaceID: entry.workspaceID, capability: .terminalInput) != nil {
+            throw BridgeError("outcome_unknown", "The previous terminal input outcome is unknown.", status: 409)
+        }
+        let fresh = try await snapshot()
+        guard let live = fresh.terminalEntries.first(where: { $0.surfaceID == key && $0.running }) else {
+            throw BridgeError("stale_binding", "This daemon terminal stopped before input could be delivered.", status: 409)
+        }
+        try await authorize()
+        var fields = fresh.selectors(workspace: live.workspace, terminal: live.terminal)
+        fields["text"] = .string(text)
+        fields["expected_revision"] = .string(fresh.revision)
+        do {
+            _ = try await effect("terminal.input.write", fields: fields, key: "cmux-remote:mirror:" + input.operationID.uuidString.lowercased(), generation: fresh.generation)
+            return try await mutations.complete(clientID: clientID, operationID: input.operationID)
+        } catch {
+            throw BridgeError("outcome_unknown", "The terminal input outcome is unknown; it was not retried.", status: 409)
+        }
+    }
 }

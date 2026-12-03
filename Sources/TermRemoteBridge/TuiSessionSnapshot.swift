@@ -15,6 +15,16 @@ struct TuiSessionSnapshot: Sendable {
         let cwd: String?
         let state: String
     }
+    struct TerminalEntry: Sendable, Equatable {
+        let terminal: String
+        let workspace: String
+        let surfaceID: String
+        let workspaceID: String
+        let title: String
+        let cwd: String?
+        let running: Bool
+        let paneID: String?
+    }
     let machine: String
     let session: String
     let generation: String
@@ -23,6 +33,7 @@ struct TuiSessionSnapshot: Sendable {
     /// Published workspace UUIDs back to the daemon's own `ws_` identities.
     let rawWorkspaces: [String: String]
     let bindings: [Binding]
+    let terminalEntries: [TerminalEntry]
     let surfaces: Set<String>
     /// Each terminal's own title, which an agent may use for its activity (Claude Code marks idle with `✳`).
     /// Workspaces with at least one terminal left. Listed to the phone, but not used to resolve a resume: a
@@ -126,6 +137,28 @@ struct TuiSessionSnapshot: Sendable {
             return .object(fields)
         }
         runningTerminals = Set(runningRaw.map { identity.uuid(machine: machineID, session: sessionID, resource: $0) })
+        var entries: [TerminalEntry] = []
+        for (rawTerminal, row) in terminals.sorted(by: { $0.key < $1.key }) {
+            guard let scopes = memberships[rawTerminal], scopes.count == 1, let rawWorkspace = scopes.first else { continue }
+            let surfaceUUID = identity.uuid(machine: machineID, session: sessionID, resource: rawTerminal)
+            let workspaceUUID = identity.uuid(machine: machineID, session: sessionID, resource: rawWorkspace)
+            let resolvedTitle = tabNames[rawTerminal]
+                ?? row["title"].string.flatMap { $0.isEmpty ? nil : $0 }
+                ?? workspaceRows[rawWorkspace]?["name"].string
+                ?? "Terminal"
+            let paneUUID = tabPanes[rawTerminal].map { identity.uuid(machine: machineID, session: sessionID, resource: $0) }
+            entries.append(TerminalEntry(
+                terminal: rawTerminal,
+                workspace: rawWorkspace,
+                surfaceID: surfaceUUID,
+                workspaceID: workspaceUUID,
+                title: resolvedTitle,
+                cwd: row["cwd"].string,
+                running: runningRaw.contains(rawTerminal),
+                paneID: paneUUID
+            ))
+        }
+        terminalEntries = entries
         var bound: [Binding] = [], claimed = Set<String>()
         for agent in arrays["agents"]! {
             guard agent["source"].string == "hook", let provider = agent["extra"]["agent"].string, ["claude", "codex", "antigravity"].contains(provider),
@@ -155,5 +188,8 @@ struct TuiSessionSnapshot: Sendable {
         var result: [String: JSONValue] = ["machine": .string(machine), "session": .string(session)]
         if let binding { result["workspace"] = .string(binding.workspace); result["terminal"] = .string(binding.terminal) }
         return result
+    }
+    func selectors(workspace: String, terminal: String) -> [String: JSONValue] {
+        ["machine": .string(machine), "session": .string(session), "workspace": .string(workspace), "terminal": .string(terminal)]
     }
 }

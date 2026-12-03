@@ -58,6 +58,8 @@ struct ErrorPresentation {
         case "model_unavailable": return String(localized: "error.model_unavailable")
         case "model_switch_failed": return String(localized: "error.model_switch_failed")
         case "agent_busy": return String(localized: "error.agent_busy")
+        case "mirror_unsupported", "provider_api_unavailable", "provider_unavailable": return String(localized: "error.mirror_unsupported")
+        case "terminal_not_found": return String(localized: "error.terminal_not_found")
         default:
             // Keep the code visible in the banner until all unhandled codes are confirmed handled.
             if let code {

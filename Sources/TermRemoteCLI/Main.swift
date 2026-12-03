@@ -146,6 +146,13 @@ struct Main {
                 try await registry.register(CmuxProvider(descriptor: cmuxProviderDescriptor, cmux: localDesktop,
                                                           mirrors: RemoteMirrorService(cmux: localDesktop, mutations: mutations)))
             }
+            if let backendRouter = cmux as? CmuxBackendRouter {
+                let daemonDescriptor = ProviderDescriptor(
+                    id: ProviderIdentity.providerID(kind: .cmuxDaemon, instance: authority.host.id),
+                    kind: .cmuxDaemon, name: "cmux-tui", hostID: authority.host.id, hostName: authority.host.name,
+                    capabilities: [.spaces, .layout, .terminals, .screen, .input])
+                try await registry.register(CmuxDaemonProvider(descriptor: daemonDescriptor, router: backendRouter, mutations: mutations))
+            }
             var rexForConversations: RexProvider?
             if !options.contains("no-rex") {
                 let configured = options.values("rex-endpoint")

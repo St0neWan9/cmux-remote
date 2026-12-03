@@ -265,6 +265,131 @@ private actor PhoneUIBackend: CmuxControlling {
     }
 }
 
+/// Deterministic UI-only terminal provider for testing the in-conversation `libghostty` TUI mirror.
+private actor FixtureTerminalProvider: TerminalProvider {
+    private let providerID = "33333333-3333-3333-3333-333333333333"
+    private let spaceID = "11111111-1111-1111-1111-111111111111"
+    private let terminalID = "22222222-2222-2222-2222-222222222222"
+    private let observedInputURL: URL
+    private var revision = 1
+    private var inputHistory: [String] = []
+    private var rawInputs: [String] = []
+
+    init(stateDirectory: URL) {
+        self.observedInputURL = stateDirectory.appendingPathComponent("observed-mirror-inputs.json")
+    }
+
+    var descriptor: ProviderDescriptor {
+        ProviderDescriptor(id: providerID, kind: .demo, name: "Fixture TUI", hostName: "Fixture Mac",
+                           capabilities: [.spaces, .layout, .terminals, .screen, .input], status: .available)
+    }
+
+    func spaces() async throws -> [SpaceDescriptor] {
+        [SpaceDescriptor(id: spaceID, providerID: providerID, title: "cmux-remote", kind: "workspace")]
+    }
+
+    func terminals(spaceID: String) async throws -> [TerminalDescriptor] {
+        guard spaceID.lowercased() == self.spaceID else { return [] }
+        return [TerminalDescriptor(id: terminalID, providerID: providerID, spaceID: self.spaceID,
+                                   title: "Fix the sidebar hit area", kind: "terminal",
+                                   processName: "agy", state: "running")]
+    }
+
+    func layout(spaceID: String) async throws -> LayoutSnapshot {
+        LayoutSnapshot(providerID: providerID, spaceID: self.spaceID, revision: "fixture-\(revision)",
+                       nodes: [LayoutNode(id: terminalID, kind: "terminal", terminalID: terminalID, title: "Fixture TUI")])
+    }
+
+    func terminal(_ id: String) async throws -> TerminalDescriptor {
+        guard id.lowercased() == terminalID else {
+            throw BridgeError("terminal_not_found", "Unknown fixture terminal.", status: 404)
+        }
+        return TerminalDescriptor(id: terminalID, providerID: providerID, spaceID: spaceID,
+                                  title: "Fix the sidebar hit area", kind: "terminal",
+                                  processName: "agy", state: "running")
+    }
+
+    func snapshot(terminalID: String) async throws -> TerminalSnapshot {
+        guard terminalID.lowercased() == self.terminalID else {
+            throw BridgeError("terminal_not_found", "Unknown fixture terminal.", status: 404)
+        }
+        let vt = renderVT()
+        return TerminalSnapshot(providerID: providerID, spaceID: spaceID, terminalID: self.terminalID,
+                                revision: "fixture-\(revision)", columns: 80, rows: 26,
+                                format: "vt", text: "", vt: Data(vt.utf8), truncated: false)
+    }
+
+    func send(_ input: TerminalInputRequest, clientID: String, terminalID: String,
+              authorize: @Sendable () async throws -> Void) async throws -> MutationReceipt {
+        guard terminalID.lowercased() == self.terminalID else {
+            throw BridgeError("terminal_not_found", "Unknown fixture terminal.", status: 404)
+        }
+        try await authorize()
+        rawInputs.append(input.text)
+        inputHistory.append(Self.describe(input.text))
+        if inputHistory.count > 6 { inputHistory.removeFirst(inputHistory.count - 6) }
+        revision += 1
+        if let data = try? JSONEncoder().encode(rawInputs) {
+            try? data.write(to: observedInputURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: observedInputURL.path)
+        }
+        return MutationReceipt(operationID: input.operationID, accepted: true)
+    }
+
+    private func renderVT() -> String {
+        let rule = "\u{1b}[0m\u{1b}[38;2;60;64;67m" + String(repeating: "─", count: 80) + "\u{1b}[0m"
+        let recent = inputHistory.isEmpty ? "  \u{1b}[38;2;154;160;166m(等待手机端输入按键或中文…)\u{1b}[0m" :
+            inputHistory.enumerated().map { idx, item in
+                "  \u{1b}[38;2;129;201;149m[\(idx + 1)]\u{1b}[0m \u{1b}[38;2;232;234;237m\(item)\u{1b}[0m"
+            }.joined(separator: "\r\n")
+        let lines: [String] = [
+            "\u{1b}[2J\u{1b}[H\u{1b}[?2004h",
+            "  \u{1b}[1;38;2;138;180;248mAntigravity TUI\u{1b}[0m  \u{1b}[38;2;154;160;166m~/projects/cmux-remote\u{1b}[0m  \u{1b}[38;2;129;201;149m● libghostty-vt 1.0.2\u{1b}[0m",
+            rule,
+            "\u{1b}[1;38;2;138;180;248m> 测试移动端 TUI 实时镜像渲染与双键盘交互\u{1b}[0m",
+            "",
+            "\u{1b}[38;2;249;171;0m● Ran\u{1b}[0m \u{1b}[38;2;232;234;237mswift test --filter GhosttyTerminalEngineTests\u{1b}[0m",
+            "  \u{1b}[38;2;129;201;149m✔ 6 tests passed\u{1b}[0m \u{1b}[38;2;154;160;166m(colors · CJK wide chars · cursor · bracketed paste)\u{1b}[0m",
+            "",
+            "  \u{1b}[1;38;2;232;234;237m状态面板:\u{1b}[0m  \u{1b}[48;2;32;60;103;38;2;139;180;255m 终端模式 VT \u{1b}[0m  \u{1b}[48;2;30;68;46;38;2;129;201;149m 实时镜像 \u{1b}[0m  \u{1b}[3;38;2;189;193;198m80×26 TrueColor\u{1b}[0m",
+            "",
+            "  \u{1b}[1;38;2;249;171;0m最近收到的按键序列:\u{1b}[0m",
+            recent,
+            "",
+            "",
+            rule,
+            "\u{1b}[38;2;138;180;248m>\u{1b}[0m \u{1b}[38;2;154;160;166mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\u{1b}[0m",
+            rule,
+            "\u{1b}[38;2;154;160;166m? for shortcuts\u{1b}[34C\u{1b}[38;2;249;171;0mauto\u{1b}[38;2;154;160;166m · Gemini 4 Neon · high\u{1b}[0m",
+            "\u{1b}[16;3H\u{1b}[?25h"
+        ]
+        return lines.joined(separator: "\r\n")
+    }
+
+    private static func describe(_ text: String) -> String {
+        switch text {
+        case "\u{1b}": return "ESC"
+        case "\t": return "TAB"
+        case "\r": return "ENTER"
+        case "\u{7f}": return "BACKSPACE"
+        case "\u{03}": return "CTRL+C"
+        case "\u{1b}[A": return "UP (CSI A)"
+        case "\u{1b}[B": return "DOWN (CSI B)"
+        case "\u{1b}[C": return "RIGHT (CSI C)"
+        case "\u{1b}[D": return "LEFT (CSI D)"
+        case "\u{1b}OQ", "\u{1b}[12~": return "F2"
+        default:
+            let escaped = text.unicodeScalars.map { scalar -> String in
+                if scalar.value < 0x20 || scalar.value == 0x7f {
+                    return String(format: "\\x%02X", scalar.value)
+                }
+                return String(scalar)
+            }.joined()
+            return "TEXT(\(escaped))"
+        }
+    }
+}
+
 @main private struct PhoneUIFixture {
     static func main() async throws {
         guard (2...3).contains(CommandLine.arguments.count) else { throw BridgeError("invalid_input", "Pass a fixture state directory and optional port") }
@@ -385,7 +510,10 @@ private actor PhoneUIBackend: CmuxControlling {
         let backend = PhoneUIBackend(root: root, transcript: transcript)
         let service = SessionService(cmux: backend, home: FileManager.default.homeDirectoryForCurrentUser, transcriptRoots: [root], journal: try MutationJournal(file: state.directory.appendingPathComponent("operations.json")))
         let launcher = SessionLauncher(cmux: backend, home: FileManager.default.homeDirectoryForCurrentUser, mutations: MutationLedger(), sessions: { try await service.sessions() })
+        let registry = ProviderRegistry()
+        try await registry.register(FixtureTerminalProvider(stateDirectory: state.directory))
+        let providers = ProviderDirectory(registry: registry)
         print("Isolated phone UI fixture listening on loopback port \(port). No real cmux sessions are used.")
-        try await HTTPServer().run(host: "127.0.0.1", port: port, certificate: state.certificate, key: state.key, router: BridgeRouter(service: service, token: pairing.token, launcher: launcher))
+        try await HTTPServer().run(host: "127.0.0.1", port: port, certificate: state.certificate, key: state.key, router: BridgeRouter(service: service, token: pairing.token, launcher: launcher, providers: providers))
     }
 }

@@ -64,7 +64,7 @@ main = add('main', f'isa = PBXGroup; children = ({", ".join(source_refs + test_r
 package = add('package', 'isa = XCLocalSwiftPackageReference; relativePath = "..";')
 vendor_package = add('vendor-package', 'isa = XCLocalSwiftPackageReference; relativePath = "../Vendor/CmuxAgentChat";')
 deps, frameworks = [], []
-for name in ('TermRemoteCore', 'TermRemoteClient', 'CmuxAgentChat'):
+for name in ('TermRemoteCore', 'TermRemoteClient', 'CmuxAgentChat', 'TermRemoteGhostty'):
     dep = add('dep:' + name, f'isa = XCSwiftPackageProductDependency; productName = {name};')
     deps.append(dep)
     frameworks.append(add('framework:' + name, f'isa = PBXBuildFile; productRef = {dep};'))
@@ -74,7 +74,7 @@ frameworks_phase = add('frameworks', f'isa = PBXFrameworksBuildPhase; buildActio
 project_configs, target_configs = [], []
 for config in ('Debug', 'Release'):
     debug_flags = 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ENABLE_TESTABILITY = YES;' if config == 'Debug' else 'SWIFT_OPTIMIZATION_LEVEL = "-O";'
-    project_configs.append(add('project:' + config, f'isa = XCBuildConfiguration; name = {config}; buildSettings = {{ SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; {debug_flags} }};'))
+    project_configs.append(add('project:' + config, f'isa = XCBuildConfiguration; name = {config}; buildSettings = {{ SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; SWIFT_VERSION = 6.0; CLANG_ENABLE_MODULES = YES; "EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64; {debug_flags} }};'))
     # Manual distribution signing belongs to the app target alone: package targets cannot
     # carry a profile, so a global setting reaches them and fails the Release archive.
     signing = (f'CODE_SIGN_STYLE = Manual; PROVISIONING_PROFILE_SPECIFIER = {json.dumps(release["profile_name"])}; '

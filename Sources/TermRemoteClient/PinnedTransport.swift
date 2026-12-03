@@ -56,7 +56,7 @@ final class PinnedTransport: ResourceTransport {
         return LinkResourceResponse(status: response.statusCode, data: data, contentType: response.mimeType ?? "application/json")
     }
     private func makeRequest(_ path: String, method: String, query: [String: String], body: Data?, authorization: (@Sendable (String, Data) throws -> String)?) throws -> URLRequest {
-        guard path.hasPrefix("/v1/") || path.hasPrefix("/v2/"), !path.contains(".."),
+        guard path.hasPrefix("/v1/") || path.hasPrefix("/v2/") || path.hasPrefix("/v3/"), !path.contains(".."),
               let base = pairing.baseURL, var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw BridgeError("invalid_route", "Invalid resource URL.") }
         components.path = path; components.queryItems = query.isEmpty ? nil : query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         guard let url = components.url else { throw BridgeError("invalid_route", "Invalid resource URL.") }

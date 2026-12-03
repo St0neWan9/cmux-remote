@@ -9,6 +9,8 @@ final class ConversationModel {
     var session: SessionDescriptor
     let client: RemoteClient
     var canSend: Bool { session.writable && client.canControlConversations }
+    /// Whether the conversation has a live bound terminal that this device is authorized to mirror.
+    var canMirrorTerminal: Bool { session.surfaceID != nil && session.state != "ended" && client.allows(.terminalRead) }
     /// Reopening starts a process in the workspace, so it needs the start grant as well as control.
     var canResume: Bool { session.resumable && client.allows(.conversationStart) }
     var messages: [ChatMessage] = []

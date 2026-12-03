@@ -209,7 +209,14 @@ public actor RexProvider: TerminalProvider {
             "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
         ])
         guard let columns = size["columns"].int, let rows = size["rows"].int else { return nil }
-        return try TuiTerminalState(columns: columns, rows: rows, vt: Data(content.utf8))
+        let modes = try? await client.request("com.superlogical.terminal.modes", [
+            "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
+        ])
+        let bracketedPaste = modes?["modes"].array?.first(where: {
+            $0["name"].string == "bracketed_paste" || $0["number"].int == 2004
+        })?["set"].bool
+        return try TuiTerminalState(columns: columns, rows: rows, vt: Data(content.utf8),
+                                    pasteEnabledOverride: bracketedPaste)
     }
 
     public func snapshot(terminalID: String) async throws -> TerminalSnapshot {
@@ -241,10 +248,22 @@ public actor RexProvider: TerminalProvider {
             let size = try? await client.request("com.superlogical.terminal.size", [
                 "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
             ])
+            var vtData: Data?
+            if let vtResult = try? await client.request("com.superlogical.terminal.format", [
+                "session_id": .string(ref.session), "block_id": .string(ref.block),
+                "args": .object(["format": .string("vt"), "max_bytes": .number(983_040)])
+            ]), vtResult["id"].int == nil, let vtContent = vtResult["content"].string {
+                let candidate = Data(vtContent.utf8)
+                if !candidate.isEmpty, candidate.count <= ProviderDirectory.maximumScreenBytes {
+                    vtData = candidate
+                }
+            }
             markAvailable(nil)
+            let revision = vtData.map { Self.digest($0) } ?? Self.digest(content)
             return TerminalSnapshot(providerID: identity.id, spaceID: ref.space, terminalID: terminalID,
-                                    revision: Self.digest(content), columns: size.flatMap { $0["columns"].int } ?? 0,
-                                    rows: size.flatMap { $0["rows"].int } ?? 0, format: "text", text: content,
+                                    revision: revision, columns: size.flatMap { $0["columns"].int } ?? 0,
+                                    rows: size.flatMap { $0["rows"].int } ?? 0,
+                                    format: vtData == nil ? "text" : "vt", text: content, vt: vtData,
                                     truncated: truncated)
         } catch {
             markUnavailable(error)
@@ -493,6 +512,10 @@ public actor RexProvider: TerminalProvider {
     }
 
     private static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        digest(Data(text.utf8))
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

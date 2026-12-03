@@ -31,6 +31,7 @@ struct ConversationView: View {
     @State private var selectedFile = ""
     @State private var showFeed = false
     @State private var showTiming = false
+    @State private var showTerminalMirror = false
     @State private var confirmHardStop = false
     @State private var showingPhotos = false
     @State private var showingImageFiles = false
@@ -78,8 +79,14 @@ struct ConversationView: View {
     /// against the composer, where the label would sit half under it.
     private var showsInitialLoading: Bool { model.messages.isEmpty && model.error == nil && model.historyGeneration == nil }
     var body: some View {
-        timelineScroller()
-        .background(Color.white.ignoresSafeArea())
+        Group {
+            if showTerminalMirror {
+                ConversationTerminalMirrorView(session: model.session, client: model.client)
+            } else {
+                timelineScroller()
+            }
+        }
+        .background((showTerminalMirror ? Color(red: 0x14 / 255.0, green: 0x16 / 255.0, blue: 0x1B / 255.0) : Color.white).ignoresSafeArea())
         .background(InteractivePopInstaller())
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -99,7 +106,11 @@ struct ConversationView: View {
         .task { guard sharedLinkState == nil else { return }; for await state in model.client.linkStates() { linkState = state } }
         // The first page lands, then the rest of the conversation is filled into the store in the background.
         .onChange(of: model.historyGeneration) { _, _ in model.startBackfill() }
+        .onChange(of: model.canMirrorTerminal) { _, available in
+            if !available && showTerminalMirror { showTerminalMirror = false }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !showTerminalMirror {
             VStack(spacing: 12) {
                 SpeechDraftStrip(model: model.speech, useText: model.useSpeechDraft)
                 if model.imageDraft.loading { ProgressView(String(localized: "image.preparing")) }
@@ -141,6 +152,7 @@ struct ConversationView: View {
                 composer
             }.padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
             .background(Color.white.opacity(0.95))
+            }
         }
         .photosPicker(isPresented: $showingPhotos, selection: $photoItems, maxSelectionCount: max(1, 4 - model.imageDraft.images.count), selectionBehavior: .ordered, matching: .images)
         .fileImporter(isPresented: $showingImageFiles, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
@@ -610,6 +622,19 @@ struct ConversationView: View {
                 }
                 .equatable()
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if model.canMirrorTerminal {
+                Button {
+                    composerFocused = false
+                    withAnimation(.easeInOut(duration: 0.18)) { showTerminalMirror.toggle() }
+                } label: {
+                    Image(systemName: showTerminalMirror ? "bubble.left.and.bubble.right" : "terminal")
+                        .foregroundStyle(showTerminalMirror ? Color.accentColor : Color.primary)
+                }
+                .floatingIconButton()
+                .accessibilityLabel(String(localized: showTerminalMirror ? "chat.mirror_close" : "chat.mirror_open"))
+                .accessibilityIdentifier("chat.mirror_toggle")
+                .accessibilityAddTraits(showTerminalMirror ? .isSelected : [])
+            }
             Menu {
                 if model.client.allows(.conversationControl) {
                     Button { renameDraft = model.shownTitle; showRename = true } label: { Label(String(localized: "chat.rename"), systemImage: "pencil") }.accessibilityIdentifier("chat.rename")

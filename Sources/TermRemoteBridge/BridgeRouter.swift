@@ -14,8 +14,9 @@ public struct BridgeRouter: Sendable {
     static let subscriptionTail = 30
     /// An explicitly selected legacy router, retained for migration and fixtures.
     /// A fixture's launcher acts with owner authority, since the legacy token is the owner's own.
-    public init(service: SessionService, token: String, launcher: SessionLauncher? = nil, quota: AgentQuotaService? = nil) {
-        self.service = service; legacyToken = token; authority = nil; mirrors = nil; self.launcher = launcher; providers = nil; self.quota = quota
+    public init(service: SessionService, token: String, launcher: SessionLauncher? = nil,
+                providers: ProviderDirectory? = nil, quota: AgentQuotaService? = nil) {
+        self.service = service; legacyToken = token; authority = nil; mirrors = nil; self.launcher = launcher; self.providers = providers; self.quota = quota
     }
     public init(service: SessionService, authority: ConnectionAuthority, legacyToken: String? = nil, mirrors: RemoteMirrorService? = nil,
                 launcher: SessionLauncher? = nil, providers: ProviderDirectory? = nil, quota: AgentQuotaService? = nil) {
@@ -64,14 +65,22 @@ public struct BridgeRouter: Sendable {
             let query = Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last })
             let client: EnrolledClient?
             var isV3 = false
-            if path.first == "v3", let authority, providers != nil {
-                if let subscriptionClientID {
-                    guard method == "GET", body.isEmpty else { throw BridgeError("invalid_route", "Invalid subscription read.", status: 400) }
-                    client = try await authority.currentClient(subscriptionClientID)
+            if path.first == "v3", providers != nil {
+                if let authority {
+                    if let subscriptionClientID {
+                        guard method == "GET", body.isEmpty else { throw BridgeError("invalid_route", "Invalid subscription read.", status: 400) }
+                        client = try await authority.currentClient(subscriptionClientID)
+                    } else {
+                        client = try await authority.authorize(header: authorization, method: method, uri: uri, body: body)
+                    }
+                    isV3 = true
+                } else if let legacyToken, constantTimeEqual(authorization ?? "", "Bearer " + legacyToken) {
+                    // Explicit legacy/fixture router only: production routers always carry an authority.
+                    client = nil
+                    isV3 = true
                 } else {
-                    client = try await authority.authorize(header: authorization, method: method, uri: uri, body: body)
+                    throw BridgeError("unauthorized", "Enroll this device to continue. Legacy pairing is disabled unless explicitly enabled.", status: 401)
                 }
-                isV3 = true
             } else if path.first == "v2", let authority {
                 if method == "GET", path == ["v2", "identity"] { return HTTPResourceResponse.json(try encode(await authority.announcement())) }
                 if method == "GET", path == ["v2", "enrollment", "bootstrap"] { return HTTPResourceResponse.json(try encode(await authority.bootstrap())) }
@@ -98,7 +107,9 @@ public struct BridgeRouter: Sendable {
                 access = SessionAccess(clientID: client.id, checkAll: { capabilities, workspace in _ = try await authority.require(client.id, capabilities: capabilities, workspace: workspace) }) { capability, workspace in _ = try await authority.require(client.id, capability: capability, workspace: workspace) }
             } else { access = nil }
             if isV3 {
-                guard let client else { throw BridgeError("unauthorized", "Enroll this device to continue.", status: 401) }
+                if authority != nil && client == nil {
+                    throw BridgeError("unauthorized", "Enroll this device to continue.", status: 401)
+                }
                 return try await respondV3(method: method, path: path, query: query, body: body, client: client)
             }
             let data: Data
@@ -288,40 +299,47 @@ public struct BridgeRouter: Sendable {
     /// Provider-neutral resources. Device authorization happens here; the
     /// directory resolves UUIDs and the provider performs the fixed operation.
     private func respondV3(method: String, path: [String], query: [String: String], body: Data,
-                           client: EnrolledClient) async throws -> HTTPResourceResponse {
-        guard let authority, let providers else {
+                           client: EnrolledClient?) async throws -> HTTPResourceResponse {
+        guard let providers else {
             throw BridgeError("provider_api_unavailable", "The terminal provider API is not enabled.", status: 404)
         }
+        let ownerID = client?.id ?? "owner"
         if method == "GET", path == ["v3", "quota"] {
-            _ = try await authority.require(client.id, capability: .workspaceRead)
+            try await require(client, .workspaceRead)
             let snapshot = await quota?.snapshot() ?? AgentQuotaSnapshot(agents: [])
             return HTTPResourceResponse.json(try encode(snapshot))
         }
         if method == "GET", path == ["v3", "providers"] {
-            let current = try await authority.require(client.id, capability: .workspaceRead)
-            var visible: [ProviderDescriptor] = []
-            for provider in await providers.descriptors() {
-                guard let list = try? await providers.spaces(providerID: provider.id),
-                      list.spaces.contains(where: { current.scope.workspaces.contains($0.id.lowercased()) }),
-                      let refreshed = await providers.descriptor(providerID: provider.id) else { continue }
-                visible.append(refreshed)
+            if let authority, let client {
+                let current = try await authority.require(client.id, capability: .workspaceRead)
+                var visible: [ProviderDescriptor] = []
+                for provider in await providers.descriptors() {
+                    guard let list = try? await providers.spaces(providerID: provider.id),
+                          list.spaces.contains(where: { current.scope.workspaces.contains($0.id.lowercased()) }),
+                          let refreshed = await providers.descriptor(providerID: provider.id) else { continue }
+                    visible.append(refreshed)
+                }
+                return HTTPResourceResponse.json(try encode(visible))
             }
-            return HTTPResourceResponse.json(try encode(visible))
+            return HTTPResourceResponse.json(try encode(await providers.descriptors()))
         }
         if method == "GET", path == ["v3", "spaces"] {
-            let current = try await authority.require(client.id, capability: .workspaceRead)
             let list = try await providers.spaces(providerID: query["provider"])
-            let spaces = list.spaces.filter { current.scope.workspaces.contains($0.id.lowercased()) }
-            return HTTPResourceResponse.json(try encode(SpaceList(spaces: spaces, providerErrors: list.providerErrors)))
+            if let authority, let client {
+                let current = try await authority.require(client.id, capability: .workspaceRead)
+                let spaces = list.spaces.filter { current.scope.workspaces.contains($0.id.lowercased()) }
+                return HTTPResourceResponse.json(try encode(SpaceList(spaces: spaces, providerErrors: list.providerErrors)))
+            }
+            return HTTPResourceResponse.json(try encode(list))
         }
         if method == "GET", path.count == 4, path[0...1] == ["v3", "spaces"] {
             let space = path[2]
             switch path[3] {
             case "layout":
-                _ = try await authority.require(client.id, capability: .terminalRead, workspace: space)
+                try await require(client, .terminalRead, workspace: space)
                 return HTTPResourceResponse.json(try encode(await providers.layout(spaceID: space)))
             case "terminals":
-                _ = try await authority.require(client.id, capability: .terminalRead, workspace: space)
+                try await require(client, .terminalRead, workspace: space)
                 return HTTPResourceResponse.json(try encode(await providers.terminals(spaceID: space)))
             default: break
             }
@@ -330,17 +348,16 @@ public struct BridgeRouter: Sendable {
             let terminal = path[2]
             let space = try await providers.spaceID(forTerminal: terminal)
             if method == "GET", path[3] == "screen" {
-                _ = try await authority.require(client.id, capability: .terminalRead, workspace: space)
+                try await require(client, .terminalRead, workspace: space)
                 let snapshot = try await providers.snapshot(terminalID: terminal)
-                _ = try await authority.require(client.id, capability: .terminalRead, workspace: space)
+                try await require(client, .terminalRead, workspace: space)
                 return HTTPResourceResponse.json(try encode(snapshot))
             }
             if method == "POST", path[3] == "input" {
-                _ = try await authority.require(client.id, capability: .terminalInput, workspace: space)
+                try await require(client, .terminalInput, workspace: space)
                 let request = try JSONDecoder().decode(TerminalInputRequest.self, from: body)
-                let clientID = client.id
-                let receipt = try await providers.send(terminalID: terminal, request: request, clientID: clientID) {
-                    _ = try await authority.require(clientID, capability: .terminalInput, workspace: space)
+                let receipt = try await providers.send(terminalID: terminal, request: request, clientID: ownerID) {
+                    try await self.require(client, .terminalInput, workspace: space)
                 }
                 return HTTPResourceResponse.json(try encode(receipt))
             }

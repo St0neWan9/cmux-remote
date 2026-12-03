@@ -37,6 +37,13 @@ public actor CmuxBackendRouter: CmuxControlling {
             BridgeLog.shared.info("backend", "local cmux desktop became available")
         }
     }
+    /// Discovers any new local cmux-tui daemons and returns all active adapters in deterministic order.
+    public func discoveredDaemons() async throws -> [TuiControlAdapter] {
+        for path in try discovery.sockets() where daemons[path] == nil { daemons[path] = factory(path) }
+        guard daemons.count <= 32 else { throw BridgeError("too_large", "The backend routing table is full.", status: 413) }
+        return daemons.keys.sorted().compactMap { daemons[$0] }
+    }
+
     public func request(_ method: String, params: [String: JSONValue]) async throws -> JSONValue {
         await refreshDesktop()
         for path in try discovery.sockets() where daemons[path] == nil { daemons[path] = factory(path) }
