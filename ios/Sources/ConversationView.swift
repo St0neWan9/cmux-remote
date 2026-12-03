@@ -667,7 +667,7 @@ struct ConversationView: View {
                     withAnimation(.easeInOut(duration: 0.18)) { showTerminalMirror.toggle() }
                 } label: {
                     Image(systemName: showTerminalMirror ? "bubble.left.and.bubble.right" : "terminal")
-                        .foregroundStyle(showTerminalMirror ? Color.accentColor : Color.primary)
+                        .foregroundStyle(Color.primary)
                 }
                 .floatingIconButton()
                 .accessibilityLabel(String(localized: showTerminalMirror ? "chat.mirror_close" : "chat.mirror_open"))

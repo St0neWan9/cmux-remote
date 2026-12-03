@@ -678,7 +678,7 @@ fun ConversationHeader(
                 Icon(
                     imageVector = if (mirrorOpen) Icons.Rounded.ChatBubbleOutline else Icons.Rounded.Terminal,
                     contentDescription = stringResource(if (mirrorOpen) R.string.mirror_close else R.string.mirror_open),
-                    tint = if (mirrorOpen) (mirrorPalette?.accentInk ?: MobileDesign.Accent) else iconTint,
+                    tint = iconTint,
                     modifier = Modifier.size(20.dp),
                 )
             }
