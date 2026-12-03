@@ -12,6 +12,7 @@ public actor CmuxProvider: TerminalProvider {
     private let cmux: any CmuxControlling
     private let mirrors: RemoteMirrorService
     private var terminalCache: [String: TerminalDescriptor] = [:]
+    private var runtimeEpochCache: [String: String] = [:]
 
     public init(descriptor: ProviderDescriptor, cmux: any CmuxControlling, mirrors: RemoteMirrorService) {
         self.identity = descriptor; self.cmux = cmux; self.mirrors = mirrors
@@ -71,17 +72,29 @@ public actor CmuxProvider: TerminalProvider {
     }
 
     public func snapshot(terminalID: String) async throws -> TerminalSnapshot {
+        try await snapshot(terminalID: terminalID, vtOnly: false, sinceRevision: nil)
+    }
+
+    public func snapshot(terminalID: String, vtOnly: Bool, sinceRevision: String?) async throws -> TerminalSnapshot {
         let terminal = try await terminal(terminalID)
         let replay = try await mirrors.replay(workspaceID: terminal.spaceID, surfaceID: terminal.id)
+        runtimeEpochCache[terminal.id] = replay.runtimeEpoch
+        let revision = Self.digest(replay.runtimeEpoch) + ":" + Self.digest(replay.bytes)
+        if let sinceRevision, !sinceRevision.isEmpty, sinceRevision == revision {
+            return TerminalSnapshot(providerID: identity.id, spaceID: terminal.spaceID, terminalID: terminal.id,
+                                    revision: revision, columns: replay.columns, rows: replay.rows,
+                                    format: replay.bytes.isEmpty ? "text" : "vt", text: "", vt: nil,
+                                    truncated: false)
+        }
         var text = ""
-        if let grid = replay.renderGrid, let data = try? JSONEncoder().encode(grid),
+        if !vtOnly || replay.bytes.isEmpty,
+           let grid = replay.renderGrid, let data = try? JSONEncoder().encode(grid),
            let frame = try? JSONDecoder().decode(MobileTerminalRenderGridFrame.self, from: data) {
             text = frame.plainRows().joined(separator: "\n")
         }
         guard !text.isEmpty || !replay.bytes.isEmpty else {
             throw BridgeError("mirror_unsupported", "The terminal screen could not be read.", status: 422)
         }
-        let revision = Self.digest(replay.runtimeEpoch) + ":" + Self.digest(replay.bytes)
         return TerminalSnapshot(providerID: identity.id, spaceID: terminal.spaceID, terminalID: terminal.id,
                                 revision: revision, columns: replay.columns, rows: replay.rows,
                                 format: replay.bytes.isEmpty ? "text" : "vt", text: text, vt: replay.bytes,
@@ -91,12 +104,27 @@ public actor CmuxProvider: TerminalProvider {
     public func send(_ input: TerminalInputRequest, clientID: String, terminalID: String,
                      authorize: @Sendable () async throws -> Void) async throws -> MutationReceipt {
         let terminal = try await terminal(terminalID)
-        let current = try await mirrors.replay(workspaceID: terminal.spaceID, surfaceID: terminal.id)
         let text = input.submit == true ? input.text + "\r" : input.text
         guard !text.isEmpty else { throw BridgeError("invalid_input", "Terminal input must be non-empty.", status: 400) }
-        let request = MirrorInputRequest(runtimeEpoch: current.runtimeEpoch, text: text, operationID: input.operationID)
-        return try await mirrors.input(workspaceID: terminal.spaceID, surfaceID: terminal.id,
-                                       clientID: clientID, request: request, authorize: authorize)
+        let epoch: String
+        if let cached = runtimeEpochCache[terminal.id], !cached.isEmpty {
+            epoch = cached
+        } else {
+            let current = try await mirrors.replay(workspaceID: terminal.spaceID, surfaceID: terminal.id)
+            runtimeEpochCache[terminal.id] = current.runtimeEpoch
+            epoch = current.runtimeEpoch
+        }
+        let request = MirrorInputRequest(runtimeEpoch: epoch, text: text, operationID: input.operationID)
+        do {
+            return try await mirrors.input(workspaceID: terminal.spaceID, surfaceID: terminal.id,
+                                           clientID: clientID, request: request, authorize: authorize)
+        } catch let failure as BridgeError where failure.code == "stale_binding" {
+            let refreshed = try await mirrors.replay(workspaceID: terminal.spaceID, surfaceID: terminal.id)
+            runtimeEpochCache[terminal.id] = refreshed.runtimeEpoch
+            let retry = MirrorInputRequest(runtimeEpoch: refreshed.runtimeEpoch, text: text, operationID: input.operationID)
+            return try await mirrors.input(workspaceID: terminal.spaceID, surfaceID: terminal.id,
+                                           clientID: clientID, request: retry, authorize: authorize)
+        }
     }
 
     private static func digest(_ text: String) -> String {

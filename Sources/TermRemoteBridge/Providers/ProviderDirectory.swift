@@ -11,6 +11,7 @@ public actor ProviderDirectory {
     public static let maximumScreenBytes = 1_048_576
 
     private let registry: ProviderRegistry
+    private var terminalOwners: [String: (providerID: String, terminal: TerminalDescriptor)] = [:]
 
     public init(registry: ProviderRegistry) { self.registry = registry }
 
@@ -55,6 +56,7 @@ public actor ProviderDirectory {
         guard items.count <= Self.maximumTerminals, items.allSatisfy({ $0.spaceID == spaceID && $0.providerID == expected }) else {
             throw BridgeError("provider_invalid", "A provider returned an invalid terminal listing.", status: 502)
         }
+        cacheTerminals(items, providerID: expected)
         return TerminalList(terminals: items)
     }
 
@@ -68,10 +70,20 @@ public actor ProviderDirectory {
         return value
     }
 
-    public func snapshot(terminalID: String) async throws -> TerminalSnapshot {
-        let (provider, terminal) = try await resolveTerminal(terminalID)
-        let value = try await provider.snapshot(terminalID: terminal.id)
-        guard value.terminalID == terminal.id, value.spaceID == terminal.spaceID,
+    public func snapshot(terminalID: String, vtOnly: Bool = false, sinceRevision: String? = nil) async throws -> TerminalSnapshot {
+        let key = terminalID.lowercased()
+        let (provider, initialTerminal) = try await resolveTerminal(key)
+        var resolvedTerminal = initialTerminal
+        let value: TerminalSnapshot
+        do {
+            value = try await provider.snapshot(terminalID: initialTerminal.id, vtOnly: vtOnly, sinceRevision: sinceRevision)
+        } catch let failure as BridgeError where failure.code == "terminal_not_found" {
+            terminalOwners.removeValue(forKey: key)
+            let (freshProvider, freshTerminal) = try await resolveTerminal(key, bypassCache: true)
+            resolvedTerminal = freshTerminal
+            value = try await freshProvider.snapshot(terminalID: freshTerminal.id, vtOnly: vtOnly, sinceRevision: sinceRevision)
+        }
+        guard value.terminalID == resolvedTerminal.id, value.spaceID == resolvedTerminal.spaceID,
               value.text.utf8.count <= Self.maximumScreenBytes, (value.vt?.count ?? 0) <= Self.maximumScreenBytes,
               value.columns >= 0, value.columns <= 10_000, value.rows >= 0, value.rows <= 10_000 else {
             throw BridgeError("provider_invalid", "A provider returned an invalid terminal screen.", status: 502)
@@ -84,10 +96,18 @@ public actor ProviderDirectory {
         guard !request.text.isEmpty || request.submit == true, request.text.utf8.count <= Self.maximumInputBytes else {
             throw BridgeError("invalid_input", "Terminal input must be non-empty and bounded.", status: 400)
         }
-        let (provider, terminal) = try await resolveTerminal(terminalID)
+        let key = terminalID.lowercased()
+        let (provider, terminal) = try await resolveTerminal(key)
         let receipt: MutationReceipt
-        do { receipt = try await provider.send(request, clientID: clientID, terminalID: terminal.id, authorize: authorize) }
-        catch let failure as BridgeError { throw failure }
+        do {
+            receipt = try await provider.send(request, clientID: clientID, terminalID: terminal.id, authorize: authorize)
+        } catch let failure as BridgeError where failure.code == "terminal_not_found" {
+            terminalOwners.removeValue(forKey: key)
+            let (freshProvider, freshTerminal) = try await resolveTerminal(key, bypassCache: true)
+            do { receipt = try await freshProvider.send(request, clientID: clientID, terminalID: freshTerminal.id, authorize: authorize) }
+            catch let inner as BridgeError { throw inner }
+            catch { throw BridgeError("outcome_unknown", "The terminal input outcome is unknown; it was not retried.", status: 409) }
+        } catch let failure as BridgeError { throw failure }
         catch { throw BridgeError("outcome_unknown", "The terminal input outcome is unknown; it was not retried.", status: 409) }
         guard receipt.operationID == request.operationID, receipt.accepted else {
             throw BridgeError("outcome_unknown", "The terminal input outcome is unknown; it was not retried.", status: 409)
@@ -114,13 +134,30 @@ public actor ProviderDirectory {
         throw BridgeError("space_not_found", "Unknown space.", status: 404)
     }
 
-    private func resolveTerminal(_ id: String) async throws -> (any TerminalProvider, TerminalDescriptor) {
-        guard UUID(uuidString: id) != nil else { throw BridgeError("terminal_not_found", "Unknown terminal.", status: 404) }
+    private func resolveTerminal(_ id: String, bypassCache: Bool = false) async throws -> (any TerminalProvider, TerminalDescriptor) {
+        let key = id.lowercased()
+        guard UUID(uuidString: key) != nil else { throw BridgeError("terminal_not_found", "Unknown terminal.", status: 404) }
+        if !bypassCache, let cached = terminalOwners[key],
+           let provider = await registry.provider(id: cached.providerID) {
+            return (provider, cached.terminal)
+        }
         for provider in await registry.all() {
-            guard let terminal = try? await provider.terminal(id.lowercased()) else { continue }
+            guard let terminal = try? await provider.terminal(key) else { continue }
+            let providerID = await provider.descriptor.id
+            cacheTerminals([terminal], providerID: providerID)
             return (provider, terminal)
         }
+        terminalOwners.removeValue(forKey: key)
         throw BridgeError("terminal_not_found", "Unknown terminal.", status: 404)
+    }
+
+    private func cacheTerminals(_ items: [TerminalDescriptor], providerID: String) {
+        if terminalOwners.count + items.count > 512 {
+            terminalOwners.removeAll(keepingCapacity: true)
+        }
+        for item in items {
+            terminalOwners[item.id.lowercased()] = (providerID, item)
+        }
     }
 
     private static func code(_ error: any Error) -> String {

@@ -349,7 +349,9 @@ public struct BridgeRouter: Sendable {
             let space = try await providers.spaceID(forTerminal: terminal)
             if method == "GET", path[3] == "screen" {
                 try await require(client, .terminalRead, workspace: space)
-                let snapshot = try await providers.snapshot(terminalID: terminal)
+                let vtOnly = query["view"] == "vt"
+                let since = query["since"].flatMap { $0.isEmpty ? nil : $0 }
+                let snapshot = try await providers.snapshot(terminalID: terminal, vtOnly: vtOnly, sinceRevision: since)
                 try await require(client, .terminalRead, workspace: space)
                 return HTTPResourceResponse.json(try encode(snapshot))
             }

@@ -2411,7 +2411,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         mirrorController.start(
             allowsInput = allowsInput,
             theme = _mirrorSettings.value.theme,
-            fetchScreen = { repo.terminalScreen(surfaceID) },
+            fetchScreen = { since -> repo.terminalScreen(surfaceID, vtOnly = true, sinceRevision = since) },
             sendInput = { payload -> repo.terminalInput(surfaceID, payload, submit = false) },
         )
     }

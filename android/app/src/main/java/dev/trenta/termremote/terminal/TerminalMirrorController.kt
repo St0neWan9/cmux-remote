@@ -43,7 +43,7 @@ class TerminalMirrorController(
     private var pollJob: Job? = null
     private var sendJob: Job? = null
     private var inputChannel: Channel<QueuedPayload>? = null
-    private var activeFetcher: (suspend () -> JsonObject)? = null
+    private var activeFetcher: (suspend (sinceRevision: String?) -> JsonObject)? = null
     @Volatile private var fastFollowTicks = 0
 
     private val _state = MutableStateFlow(TerminalMirrorState(loading = false))
@@ -52,7 +52,7 @@ class TerminalMirrorController(
     fun start(
         allowsInput: Boolean,
         theme: TerminalTheme,
-        fetchScreen: suspend () -> JsonObject,
+        fetchScreen: suspend (sinceRevision: String?) -> JsonObject,
         sendInput: suspend (String) -> Unit,
     ) {
         stop()
@@ -106,7 +106,7 @@ class TerminalMirrorController(
 
                     _state.update { it.copy(sending = false, error = null) }
                     // Pull an immediate follow-up snapshot once the burst finishes so echo feels instant.
-                    delay(40L)
+                    delay(20L)
                     pollOnce(fetchScreen)
                     break
                 }
@@ -124,9 +124,9 @@ class TerminalMirrorController(
                     quietTicks = minOf(quietTicks + 1, 5)
                 }
                 val intervalMs = when {
-                    changed || fastFollowTicks > 0 -> 130L
-                    quietTicks <= 2 -> 320L
-                    else -> 750L
+                    changed || fastFollowTicks > 0 -> 100L
+                    quietTicks <= 2 -> 280L
+                    else -> 700L
                 }
                 delay(intervalMs)
             }
@@ -181,19 +181,29 @@ class TerminalMirrorController(
         inputChannel?.trySend(QueuedPayload(payload, coalescible))
     }
 
-    private suspend fun pollOnce(fetchScreen: suspend () -> JsonObject): Boolean {
+    private suspend fun pollOnce(fetchScreen: suspend (sinceRevision: String?) -> JsonObject): Boolean {
         return try {
-            val json = fetchScreen()
+            val previous = lastSnapshot
+            val since = if (_state.value.rawFrame != null) previous?.revision?.takeIf { it.isNotEmpty() } else null
+            val json = fetchScreen(since)
             val columns = (json.int("columns") ?: 80).coerceAtLeast(1)
             val rows = (json.int("rows") ?: 24).coerceAtLeast(1)
             val revision = json.string("revision").orEmpty()
+
+            // Unchanged fast-path response: Bridge omits VT bytes when revision matches `since`.
+            if (previous != null && revision.isNotEmpty() && revision == previous.revision && _state.value.rawFrame != null) {
+                if (_state.value.loading || _state.value.error != null) {
+                    _state.update { it.copy(loading = false, error = null) }
+                }
+                return false
+            }
+
             val plainText = json.string("text").orEmpty()
             val vtBase64 = json.string("vt")
             val vtBytes = vtBase64?.takeIf { it.isNotEmpty() }?.let { encoded ->
                 runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
             }
 
-            val previous = lastSnapshot
             val changed = previous == null ||
                 (revision.isNotEmpty() && revision != previous.revision) ||
                 columns != previous.columns ||

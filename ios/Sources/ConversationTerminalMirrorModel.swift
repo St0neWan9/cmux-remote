@@ -80,11 +80,11 @@ final class ConversationTerminalMirrorModel {
             }
             let delay: Duration
             if changed || fastFollowTicks > 0 {
-                delay = .milliseconds(130)
+                delay = .milliseconds(100)
             } else if quietTicks <= 2 {
-                delay = .milliseconds(320)
+                delay = .milliseconds(280)
             } else if quietTicks <= 4 {
-                delay = .milliseconds(650)
+                delay = .milliseconds(600)
             } else {
                 delay = .milliseconds(1000)
             }
@@ -194,7 +194,7 @@ final class ConversationTerminalMirrorModel {
             }
         }
         if !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(40))
+            try? await Task.sleep(for: .milliseconds(20))
             if !Task.isCancelled { _ = await fetchOnce() }
         }
     }
@@ -205,10 +205,18 @@ final class ConversationTerminalMirrorModel {
         do {
             if !useLegacyMirrorRoute {
                 do {
-                    let snapshot = try await client.get("/v3/terminals/\(terminalID)/screen", as: TerminalSnapshot.self)
+                    var query = ["view": "vt"]
+                    if let rev = lastRemoteRevision, !rev.isEmpty, frame != nil {
+                        query["since"] = rev
+                    }
+                    let snapshot = try await client.get("/v3/terminals/\(terminalID)/screen", query: query, as: TerminalSnapshot.self)
                     setLoading(false)
                     setError(nil)
                     setAllowsInput(client.allows(.terminalInput) && session.writable)
+                    // Unchanged fast-path response: Bridge omits the VT payload when revision matches `since`.
+                    if let lastRemoteRevision, !snapshot.revision.isEmpty, lastRemoteRevision == snapshot.revision, frame != nil {
+                        return false
+                    }
                     // Older Mac Bridges (< 0.1.19) returned monochrome plain text on /v3/screen while still
                     // serving full colored VT replay on /v1/workspaces/.../replay. Upgrade automatically once.
                     if (snapshot.vt == nil || snapshot.vt?.isEmpty == true),

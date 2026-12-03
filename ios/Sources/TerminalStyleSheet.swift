@@ -42,7 +42,7 @@ struct TerminalStyleSheet: View {
             }
         }
         .preferredColorScheme(palette.colorScheme)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
 

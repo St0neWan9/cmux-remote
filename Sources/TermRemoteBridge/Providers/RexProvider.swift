@@ -39,6 +39,7 @@ public actor RexProvider: TerminalProvider {
     private var identity: ProviderDescriptor
     private var nativeSessions: [String: String] = [:]
     private var terminalRefs: [String: TerminalRef] = [:]
+    private var terminalSizes: [String: (columns: Int, rows: Int, updatedAt: ContinuousClock.Instant)] = [:]
     private var isLocalHost: Bool {
         switch endpoint {
         case .unix: return true
@@ -220,8 +221,26 @@ public actor RexProvider: TerminalProvider {
     }
 
     public func snapshot(terminalID: String) async throws -> TerminalSnapshot {
+        try await snapshot(terminalID: terminalID, vtOnly: false, sinceRevision: nil)
+    }
+
+    public func snapshot(terminalID: String, vtOnly: Bool, sinceRevision: String?) async throws -> TerminalSnapshot {
         let ref = try await reference(terminalID)
         do {
+            let (columns, rows) = await cachedTerminalSize(terminalID: terminalID, ref: ref)
+            if vtOnly, let vtData = await readBoundedTailVT(ref: ref, maxTailBytes: 65_536) {
+                markAvailable(nil)
+                let revision = Self.digest(vtData)
+                if let sinceRevision, !sinceRevision.isEmpty, sinceRevision == revision {
+                    return TerminalSnapshot(providerID: identity.id, spaceID: ref.space, terminalID: terminalID,
+                                            revision: revision, columns: columns, rows: rows,
+                                            format: "vt", text: "", vt: nil, truncated: false)
+                }
+                return TerminalSnapshot(providerID: identity.id, spaceID: ref.space, terminalID: terminalID,
+                                        revision: revision, columns: columns, rows: rows,
+                                        format: "vt", text: "", vt: vtData, truncated: false)
+            }
+
             let result = try await client.request("com.superlogical.terminal.format", [
                 "session_id": .string(ref.session), "block_id": .string(ref.block),
                 // Keep trailing spaces: Claude's prompt prefix is a no-break
@@ -245,35 +264,44 @@ public actor RexProvider: TerminalProvider {
                 cursor = page["eof"].bool == true ? nil : page["id"].int
                 truncated = cursor != nil || content.utf8.count >= ProviderDirectory.maximumScreenBytes
             }
-            let size = try? await client.request("com.superlogical.terminal.size", [
-                "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
-            ])
-            let modes = try? await client.request("com.superlogical.terminal.modes", [
-                "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
-            ])
-            let cursorVisible = modes?["modes"].array?.first(where: {
-                $0["name"].string == "cursor_visible" || $0["number"].int == 25
-            })?["set"].bool
-            var vtData = await readBoundedTailVT(ref: ref)
-            if cursorVisible == false, var data = vtData {
-                data.append(Data("\u{1b}[?25l".utf8))
-                vtData = data
-            }
+            let vtData = await readBoundedTailVT(ref: ref, maxTailBytes: 196_608)
             // Keep combined JSON (plain text + base64 VT) comfortably under the 1 MiB LinkFrame limit.
             if vtData != nil, content.utf8.count > 131_072 {
                 content = Self.tailUTF8(content, maxBytes: 131_072)
             }
             markAvailable(nil)
             let revision = vtData.map { Self.digest($0) } ?? Self.digest(content)
+            if let sinceRevision, !sinceRevision.isEmpty, sinceRevision == revision {
+                return TerminalSnapshot(providerID: identity.id, spaceID: ref.space, terminalID: terminalID,
+                                        revision: revision, columns: columns, rows: rows,
+                                        format: vtData == nil ? "text" : "vt", text: "", vt: nil,
+                                        truncated: truncated)
+            }
             return TerminalSnapshot(providerID: identity.id, spaceID: ref.space, terminalID: terminalID,
-                                    revision: revision, columns: size.flatMap { $0["columns"].int } ?? 0,
-                                    rows: size.flatMap { $0["rows"].int } ?? 0,
+                                    revision: revision, columns: columns, rows: rows,
                                     format: vtData == nil ? "text" : "vt", text: content, vt: vtData,
                                     truncated: truncated)
         } catch {
             markUnavailable(error)
             throw error
         }
+    }
+
+    private func cachedTerminalSize(terminalID: String, ref: TerminalRef) async -> (Int, Int) {
+        let key = terminalID.lowercased()
+        let now = ContinuousClock.now
+        if let cached = terminalSizes[key], now - cached.updatedAt < .seconds(2) {
+            return (cached.columns, cached.rows)
+        }
+        let size = try? await client.request("com.superlogical.terminal.size", [
+            "session_id": .string(ref.session), "block_id": .string(ref.block), "args": .object([:])
+        ])
+        let cols = size.flatMap { $0["columns"].int } ?? terminalSizes[key]?.columns ?? 0
+        let rows = size.flatMap { $0["rows"].int } ?? terminalSizes[key]?.rows ?? 0
+        if cols > 0 && rows > 0 {
+            terminalSizes[key] = (cols, rows, now)
+        }
+        return (cols, rows)
     }
 
     public func send(_ input: TerminalInputRequest, clientID: String, terminalID: String,
@@ -516,15 +544,20 @@ public actor RexProvider: TerminalProvider {
                                       capabilities: identity.capabilities, status: status, errorCode: errorCode)
     }
 
-    /// Reads styled VT bytes from Rex, following bounded `blob_read` pages when scrollback
-    /// exceeds one inline reply and returning a clean line-aligned tail that always fits the link limit.
-    private func readBoundedTailVT(ref: TerminalRef) async -> Data? {
+    /// Reads styled VT bytes from Rex with exact cursor & mode state (`extra_cursor`, `extra_modes`),
+    /// jumping straight to the tail offset via `total` when scrollback exceeds one inline reply so
+    /// mirror refreshes cost at most 1–2 RPCs instead of paging megabytes from offset 0.
+    private func readBoundedTailVT(ref: TerminalRef, maxTailBytes: Int) async -> Data? {
         guard let vtResult = try? await client.request("com.superlogical.terminal.format", [
             "session_id": .string(ref.session), "block_id": .string(ref.block),
-            "args": .object(["format": .string("vt"), "max_bytes": .number(262_144)])
+            "args": .object([
+                "format": .string("vt"),
+                "max_bytes": .number(Double(maxTailBytes)),
+                "extra_cursor": .bool(true),
+                "extra_modes": .bool(true)
+            ])
         ]) else { return nil }
 
-        let maxTailBytes = 196_608
         let maxPages = 48
         var buffer = Data((vtResult["content"].string ?? "").utf8)
         var cursor = vtResult["id"].int
@@ -532,7 +565,16 @@ public actor RexProvider: TerminalProvider {
         var trimmedFromHead = false
         var pagesRead = 0
 
-        if buffer.count > maxTailBytes {
+        if let id = cursor, let total = vtResult["total"].int, total > maxTailBytes {
+            // Jump directly to the tail instead of paging through the entire scrollback history.
+            let tailStart = max(offset, total - maxTailBytes)
+            if tailStart > offset {
+                buffer.removeAll(keepingCapacity: true)
+                offset = tailStart
+                trimmedFromHead = true
+            }
+            cursor = id
+        } else if buffer.count > maxTailBytes {
             buffer = Data(buffer.suffix(maxTailBytes))
             trimmedFromHead = true
         }

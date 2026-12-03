@@ -246,9 +246,18 @@ class BridgeRepository(val connection: AuthorizedConnection, private val client:
     suspend fun epoch(): String = client.currentEpoch()
 
     /** A bounded terminal screen from a provider-neutral terminal row. */
-    suspend fun terminalScreen(terminalID: String): JsonObject =
-        client.call("GET", "/v3/terminals/$terminalID/screen") as? JsonObject
+    suspend fun terminalScreen(
+        terminalID: String,
+        vtOnly: Boolean = false,
+        sinceRevision: String? = null,
+    ): JsonObject {
+        val query = buildMap {
+            if (vtOnly) put("view", "vt")
+            if (!sinceRevision.isNullOrEmpty()) put("since", sinceRevision)
+        }
+        return client.call("GET", "/v3/terminals/$terminalID/screen", query = query) as? JsonObject
             ?: throw ProtocolException("invalid_response", "The terminal screen was not an object.", 502)
+    }
 
     /** One durable terminal input; the Bridge journals it before dispatch. */
     suspend fun terminalInput(terminalID: String, text: String, submit: Boolean): JsonObject {
