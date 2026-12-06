@@ -729,4 +729,40 @@ import CmuxAgentChat
         #expect(idleBinding.notFullyIdle == false)
         #expect(idleBinding.conversationState == "idle")
     }
+
+    @Test func antigravityOneShotTimersKilledTasksAndQuotedArgsClearCleanly() throws {
+        let session = "333f5ea1-50b9-4c1c-995e-69b96ff14a4e"
+        let lines: [String] = [
+            // 1. One-shot timer fires via SYSTEM_MESSAGE sender= without saying "finished".
+            #"{"step_index":10,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-06T13:30:00Z","content":"Created At: 2026-12-06T20:30:00+07:00\nTool is running as a background task with task id: \#(session)/task-10\nTask Description: Timer: 45s, Prompt: Poll jobs\n"}"#,
+            #"{"step_index":11,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T13:30:45Z sender=\#(session)/task-10 priority=MESSAGE_PRIORITY_HIGH content=Poll jobs\n</SYSTEM_MESSAGE>"}"#,
+            // 2. Background command killed with JSON-quoted args (`"\"kill\""`), GENERIC cancelled, and `was canceled`.
+            #"{"step_index":20,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-06T13:31:00Z","content":"Created At: 2026-12-06T20:31:00+07:00\nTool is running as a background task with task id: \#(session)/task-20\nTask Description: vite --port 5173\n"}"#,
+            #"{"step_index":21,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_task","args":{"Action":"\"kill\"","TaskId":"\"\#(session)/task-20\""}}]}"#,
+            // 3. Task canceled via `was canceled with result:` in SYSTEM_MESSAGE (no manage_task row).
+            #"{"step_index":30,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-06T13:32:00Z","content":"Created At: 2026-12-06T20:32:00+07:00\nTool is running as a background task with task id: \#(session)/task-30\nTask Description: gh run watch 123\n"}"#,
+            #"{"step_index":31,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T13:32:10Z sender=\#(session)/task-30 priority=MESSAGE_PRIORITY_LOW content=Task id \"\#(session)/task-30\" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>"}"#,
+            // 4. One-shot timer cancelled silently via TimerCondition (no SYSTEM_MESSAGE) expires after its deadline.
+            #"{"step_index":40,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-06T13:30:00Z","content":"Created At: 2026-12-06T20:30:00+07:00\nTool is running as a background task with task id: \#(session)/task-40\nTask Description: Timer: 1m 15s, Prompt: Conditional wakeup\n"}"#,
+            // 5. Still-running notice must NOT clear a running command.
+            #"{"step_index":50,"type":"GENERIC","status":"RUNNING","created_at":"2026-12-06T13:35:00Z","content":"Created At: 2026-12-06T20:35:00+07:00\nTool is running as a background task with task id: \#(session)/task-50\nTask Description: long build\n"}"#,
+            #"{"step_index":51,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T13:45:00Z sender=\#(session)/task-50 priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 600s: long build\n</SYSTEM_MESSAGE>"}"#
+        ]
+
+        // Immediately after launch, task-40 (timer before deadline) and task-50 (still running) are active;
+        // task-10 (fired timer), task-20 (killed via quoted args), and task-30 (`was canceled`) are gone.
+        let beforeTimerExpires = try Date("2026-12-06T13:30:30Z", strategy: .iso8601)
+        let activeEarly = BackgroundTaskTracker().running(in: lines, at: beforeTimerExpires).map(\.id)
+        #expect(activeEarly == ["task-40", "task-50"])
+
+        // After task-40's 1m 15s + 30s grace deadline passes, only task-50 remains.
+        let afterTimerExpires = try Date("2026-12-06T13:33:00Z", strategy: .iso8601)
+        let activeLater = BackgroundTaskTracker().running(in: lines, at: afterTimerExpires).map(\.id)
+        #expect(activeLater == ["task-50"])
+
+        // `No background tasks are currently running.` clears remaining non-subagent tasks.
+        let emptyListLine = #"{"step_index":52,"type":"GENERIC","status":"DONE","content":"Created At: 2026-12-06T20:46:00+07:00\nNo background tasks are currently running."}"#
+        let afterEmptyList = BackgroundTaskTracker().running(in: lines + [emptyListLine], at: afterTimerExpires)
+        #expect(afterEmptyList.isEmpty)
+    }
 }

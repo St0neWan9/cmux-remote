@@ -63,6 +63,8 @@ struct BackgroundTaskTracker {
         /// Antigravity subagent conversation IDs launched in this session, and their declared roles.
         var antigravitySubagents: Set<String> = []
         var antigravitySubagentRoles: [String: String] = [:]
+        /// Antigravity one-shot timers (`schedule(DurationSeconds: ...)`) that end as soon as they fire.
+        var antigravityOneShotTimers: Set<String> = []
     }
     /// Every detached call no completion, stop or notice has ended, with the deadline it declares.
     func launches(in lines: [String]) -> [Launch] {
@@ -161,13 +163,39 @@ struct BackgroundTaskTracker {
                 let summary = Self.matches(#"Task Description:\s*([^\n]+)"#, in: content).first
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .flatMap { $0.isEmpty ? nil : $0 } ?? shortID
-                let tool = summary.lowercased().hasPrefix("timer") || summary.lowercased().hasPrefix("cron") ? "Timer" : "Bash"
-                let launch = Launch(task: BackgroundAgentTask(id: shortID, tool: tool, summary: Self.shorten(summary)), deadline: nil)
+                let lowerSummary = summary.lowercased()
+                let isOneShotTimer = lowerSummary.hasPrefix("timer:") || lowerSummary.hasPrefix("timer ")
+                let isCron = lowerSummary.hasPrefix("cron:") || lowerSummary.hasPrefix("cron ")
+                let tool = (isOneShotTimer || isCron) ? "Timer" : "Bash"
+                let launchedAt = Self.timestamp(value["created_at"] as? String)
+                    ?? Self.matches(#"Created At:\s*([^\n]+)"#, in: content).first.flatMap(Self.timestamp)
+                let deadline = isOneShotTimer ? Self.antigravityTimerDeadline(description: summary, launchedAt: launchedAt) : nil
+                let launch = Launch(task: BackgroundAgentTask(id: shortID, tool: tool, summary: Self.shorten(summary)), deadline: deadline)
                 state.failed[shortID] = nil
                 state.launched[shortID] = launch
                 state.toolUseByTaskID[fullID] = shortID
                 state.taskIDByToolUse[shortID] = fullID
+                if isOneShotTimer {
+                    state.antigravityOneShotTimers.insert(shortID)
+                } else {
+                    state.antigravityOneShotTimers.remove(shortID)
+                }
                 return
+            }
+            // Explicit task cancellation or terminal status returned by `manage_task`.
+            for rawID in Self.matches(#"Task "([^"]+)" (?:was )?(?:cancelled|canceled|killed|stopped)"#, in: content) {
+                Self.clearAntigravityTask(rawID, in: &state)
+            }
+            if let statusTaskID = Self.matches(#"Task:\s*([A-Za-z0-9_./-]+)\s*\nStatus:\s*(?:COMPLETED|DONE|FAILED|CANCELLED|CANCELED|KILLED|STOPPED|EXITED)\b"#, in: content).first {
+                Self.clearAntigravityTask(statusTaskID, in: &state)
+            }
+            if content.contains("No background tasks are currently running") {
+                for key in Array(state.launched.keys) where !state.antigravitySubagents.contains(key) {
+                    state.launched[key] = nil
+                    state.failed[key] = nil
+                    state.taskIDByToolUse[key] = nil
+                    state.antigravityOneShotTimers.remove(key)
+                }
             }
             if content.contains("Created the following subagent"),
                let rawSubagentID = Self.matches(#""conversationId"\s*:\s*"([0-9a-fA-F-]+)""#, in: content).first {
@@ -193,27 +221,25 @@ struct BackgroundTaskTracker {
 
         case "SYSTEM_MESSAGE":
             guard let content = value["content"] as? String else { return }
-            var finishedIDs = Self.matches(#"Task id "([^"]+)" (?:finished|failed|was killed|cancelled|canceled|stopped)"#, in: content)
+            var finishedIDs = Self.matches(#"Task id "([^"]+)" (?:finished|failed|(?:was )?(?:killed|cancelled|canceled|stopped))"#, in: content)
             if finishedIDs.isEmpty, content.contains("finished with result:") {
                 finishedIDs = Self.matches(#"sender=([A-Za-z0-9_./-]+)"#, in: content)
             }
-            // A subagent sending a message back to the parent marks that subagent finished/waiting.
-            for sender in Self.matches(#"sender=([0-9a-fA-F-]{36})\b"#, in: content) {
+            let isStillRunningNotice = content.lowercased().contains("is still running after")
+            // A subagent sending a message back to the parent marks it finished/waiting, and a one-shot timer
+            // firing its prompt via `sender=<session>/task-N` completes that timer immediately.
+            for sender in Self.matches(#"sender=([A-Za-z0-9_./-]+)"#, in: content) {
                 let normalized = sender.lowercased()
                 if state.antigravitySubagents.contains(normalized) || state.launched[normalized] != nil {
                     finishedIDs.append(normalized)
+                } else if !isStillRunningNotice,
+                          let shortID = state.toolUseByTaskID[sender] ?? Self.antigravityShortTaskID(sender),
+                          state.antigravityOneShotTimers.contains(shortID) {
+                    finishedIDs.append(shortID)
                 }
             }
             for rawID in finishedIDs {
-                let normalized = rawID.lowercased()
-                let key = state.launched[rawID] != nil ? rawID
-                    : (state.launched[normalized] != nil ? normalized
-                        : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID)))
-                guard let key else { continue }
-                state.launched[key] = nil
-                state.failed[key] = nil
-                state.taskIDByToolUse[key] = nil
-                state.toolUseByTaskID[rawID] = nil
+                Self.clearAntigravityTask(rawID, in: &state)
             }
 
         case "PLANNER_RESPONSE":
@@ -224,8 +250,8 @@ struct BackgroundTaskTracker {
                 let args = call["args"] as? [String: Any] ?? [:]
                 switch name {
                 case "invoke_subagent":
-                    let rawRole = (args["Role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    let rawType = (args["TypeName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawRole = Self.antigravityStringArg(args["Role"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawType = Self.antigravityStringArg(args["TypeName"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let role = !rawRole.isEmpty ? rawRole : (!rawType.isEmpty ? rawType : "Subagent")
                     let expectedStep = stepIndex.map { $0 + 1 + callIndex }
                     if state.pendingAntigravitySubagents.count >= 64 {
@@ -234,7 +260,7 @@ struct BackgroundTaskTracker {
                     state.pendingAntigravitySubagents.append((expectedStep: expectedStep, role: role))
 
                 case "send_message":
-                    if let recipient = (args["Recipient"] as? String)?.lowercased(),
+                    if let recipient = Self.antigravityStringArg(args["Recipient"])?.lowercased(),
                        state.antigravitySubagents.contains(recipient) {
                         let role = state.antigravitySubagentRoles[recipient] ?? "Subagent"
                         state.failed[recipient] = nil
@@ -245,14 +271,14 @@ struct BackgroundTaskTracker {
                     }
 
                 case "manage_subagents":
-                    let action = (args["Action"] as? String)?.lowercased() ?? ""
+                    let action = Self.antigravityStringArg(args["Action"])?.lowercased() ?? ""
                     if action == "kill_all" {
                         for id in state.antigravitySubagents {
                             state.launched[id] = nil
                             state.failed[id] = nil
                         }
-                    } else if action == "kill", let ids = args["ConversationIds"] as? [String] {
-                        for rawID in ids {
+                    } else if action == "kill" {
+                        for rawID in Self.antigravityStringArrayArg(args["ConversationIds"]) {
                             let id = rawID.lowercased()
                             state.launched[id] = nil
                             state.failed[id] = nil
@@ -260,16 +286,9 @@ struct BackgroundTaskTracker {
                     }
 
                 case "manage_task":
-                    guard (args["Action"] as? String)?.lowercased() == "kill",
-                          let rawID = args["TaskId"] as? String else { continue }
-                    let key = state.launched[rawID] != nil ? rawID
-                        : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID))
-                    if let key {
-                        state.launched[key] = nil
-                        state.failed[key] = nil
-                        state.taskIDByToolUse[key] = nil
-                        state.toolUseByTaskID[rawID] = nil
-                    }
+                    guard Self.antigravityStringArg(args["Action"])?.lowercased() == "kill",
+                          let rawID = Self.antigravityStringArg(args["TaskId"]) else { continue }
+                    Self.clearAntigravityTask(rawID, in: &state)
 
                 default:
                     continue
@@ -279,6 +298,72 @@ struct BackgroundTaskTracker {
         default:
             break
         }
+    }
+
+    private static func clearAntigravityTask(_ rawID: String, in state: inout State) {
+        let normalized = rawID.lowercased()
+        let key = state.launched[rawID] != nil ? rawID
+            : (state.launched[normalized] != nil ? normalized
+                : (state.toolUseByTaskID[rawID] ?? Self.antigravityShortTaskID(rawID)))
+        guard let key else { return }
+        state.launched[key] = nil
+        state.failed[key] = nil
+        state.taskIDByToolUse[key] = nil
+        state.toolUseByTaskID[rawID] = nil
+        state.antigravityOneShotTimers.remove(key)
+    }
+
+    /// Antigravity encodes tool call arg values in `transcript.jsonl` as JSON strings (e.g. `"\"kill\""`).
+    /// Unwraps JSON-encoded strings while preserving plain unquoted strings used in fixtures.
+    private static func antigravityStringArg(_ any: Any?) -> String? {
+        guard let raw = any as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("\""), trimmed.hasSuffix("\""),
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: data) {
+            return decoded
+        }
+        return raw
+    }
+
+    private static func antigravityStringArrayArg(_ any: Any?) -> [String] {
+        if let list = any as? [String] {
+            return list.compactMap { Self.antigravityStringArg($0) }
+        }
+        guard let raw = any as? String else { return [] }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]"),
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return decoded
+        }
+        return []
+    }
+
+    /// Parses a one-shot timer duration from `Task Description: Timer: 1m 15s, ...` so even a timer
+    /// silently cancelled via `TimerCondition` expires cleanly after its declared window + 30s grace.
+    private static func antigravityTimerDeadline(description: String, launchedAt: Date?) -> Date? {
+        guard let launchedAt,
+              let span = Self.matches(#"(?i)^Timer:\s*([^,\n]+)"#, in: description).first else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+)\s*([hms])"#, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(span.startIndex..., in: span)
+        var seconds: TimeInterval = 0
+        var matched = false
+        for match in regex.matches(in: span, range: range) {
+            guard match.numberOfRanges == 3,
+                  let numRange = Range(match.range(at: 1), in: span),
+                  let unitRange = Range(match.range(at: 2), in: span),
+                  let amount = Double(span[numRange]) else { continue }
+            matched = true
+            switch span[unitRange].lowercased() {
+            case "h": seconds += amount * 3_600
+            case "m": seconds += amount * 60
+            case "s": seconds += amount
+            default: break
+            }
+        }
+        guard matched else { return nil }
+        return launchedAt.addingTimeInterval(min(seconds, 86_400) + 30)
     }
 
     private static func antigravityShortTaskID(_ raw: String) -> String? {
@@ -320,7 +405,10 @@ struct BackgroundTaskTracker {
         if line.contains("Tool is running as a background task") || line.contains("Task id \\\"") || line.contains("finished with result:")
             || line.contains("\"manage_task\"") || line.contains("\"invoke_subagent\"")
             || line.contains("Created the following subagent") || line.contains("\"manage_subagents\"")
-            || line.contains("\"send_message\"") || line.contains("sender=") { return true }
+            || line.contains("\"send_message\"") || line.contains("sender=")
+            || line.contains("cancelled") || line.contains("canceled")
+            || line.contains("No background tasks are currently running")
+            || line.contains("Status: ") { return true }
         return alwaysDetached.contains { line.contains("\"" + $0 + "\"") }
     }
     /// Every `tool_use` block on one transcript record.
