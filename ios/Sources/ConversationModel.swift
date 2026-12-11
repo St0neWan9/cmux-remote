@@ -587,7 +587,13 @@ final class ConversationModel {
                     guard refreshReads.isCurrent(request) else { return }
                 }
             }
-            outgoing = OutgoingPromptMatcher().pending(outgoing, messages: messages, generation: generation, queuedPrompts: displayedQueuedPrompts)
+            outgoing = OutgoingPromptMatcher().pending(
+                outgoing,
+                messages: messages,
+                generation: generation,
+                queuedPrompts: displayedQueuedPrompts,
+                currentTurnCompleted: currentTurnCompleted
+            )
             // Once the transcript recorded the prompt, its own turn takes over: a closed turn ends the phone's.
             if let sent = sentTurn, !outgoing.contains(where: { $0.id == sent.id }), currentTurnCompleted { sentTurn = nil }
             let committed = messages.reversed().compactMap { message -> String? in

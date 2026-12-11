@@ -62,4 +62,25 @@ import TermRemoteCore
         #expect(OutgoingPromptMatcher().pending([prompt], messages: replaced, generation: "g2") == [prompt])
         #expect(OutgoingPromptMatcher().pending([prompt], messages: replaced + [user("new", 2, "next step")], generation: "g2").isEmpty)
     }
+    @Test func aConfirmedPromptScrolledPastTheNewestPageClearsOnceTurnCompactsOrCompletes() {
+        let initial = [user("u1", 100, "start"), agent("a1", 200, "working")]
+        let sent = OutgoingPrompt(request: SendRequest(text: "怎么还开了两个浏览器在跑"), after: initial, generation: "g1", delivery: .sent)
+        let unconfirmed = OutgoingPrompt(request: SendRequest(text: "unconfirmed"), after: initial, generation: "g1", delivery: .unconfirmed)
+
+        // Single huge tool step past afterSeq while still running must NOT drop the prompt prematurely.
+        let singleStep = [agent("a2", 500, "big tool output")]
+        #expect(OutgoingPromptMatcher().pending([sent], messages: singleStep, generation: "g1", currentTurnCompleted: false) == [sent])
+
+        // Once the turn finishes after scrolling past afterSeq (no user message left on the newest page),
+        // the confirmed send clears, while an unconfirmed send stays for operator review.
+        #expect(OutgoingPromptMatcher().pending([sent], messages: singleStep, generation: "g1", currentTurnCompleted: true).isEmpty)
+        #expect(OutgoingPromptMatcher().pending([unconfirmed], messages: singleStep, generation: "g1", currentTurnCompleted: true) == [unconfirmed])
+
+        // Context compaction or >= 3 agent steps after scrolling past afterSeq also clears the confirmed send.
+        let compacted = [ChatMessage(id: "c1", seq: 900, role: .system, timestamp: Date(timeIntervalSince1970: 0), kind: .status(ChatStatusTransition(event: .contextCompacted)))]
+        #expect(OutgoingPromptMatcher().pending([sent], messages: compacted, generation: "g1", currentTurnCompleted: false).isEmpty)
+
+        // Sending on an already-idle conversation (firstSeq <= afterSeq) must NOT clear prematurely.
+        #expect(OutgoingPromptMatcher().pending([sent], messages: initial, generation: "g1", currentTurnCompleted: true) == [sent])
+    }
 }

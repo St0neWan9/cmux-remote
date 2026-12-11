@@ -10,7 +10,8 @@ public struct OutgoingPromptMatcher: Sendable {
         _ prompts: [OutgoingPrompt],
         messages: [ChatMessage],
         generation: String?,
-        queuedPrompts: [QueuedPrompt] = []
+        queuedPrompts: [QueuedPrompt] = [],
+        currentTurnCompleted: Bool = false
     ) -> [OutgoingPrompt] {
         guard !prompts.isEmpty else { return [] }
         let users = messages.compactMap { message -> (message: ChatMessage, text: String)? in
@@ -19,6 +20,14 @@ public struct OutgoingPromptMatcher: Sendable {
         }
         let queuedIDs = Set(queuedPrompts.map(\.id))
         let queuedTexts = queuedPrompts.map { normalized($0.text) }.filter { !$0.isEmpty }
+        let firstSeq = messages.first?.seq
+        let hasCompaction = messages.contains {
+            if case .status(let transition) = $0.kind { return transition.event == .contextCompacted }
+            return false
+        }
+        let agentSteps = messages.reduce(into: 0) { count, message in
+            if message.role == .agent { count += 1 }
+        }
         var consumed = Set<String>()
         var matched = Set<UUID>()
         // Prompts confirmed in the Bridge's synced queue move to the queue bar immediately instead of staying stuck in the timeline.
@@ -43,6 +52,15 @@ public struct OutgoingPromptMatcher: Sendable {
         for prompt in prompts where !matched.contains(prompt.id) && prompt.generation == generation {
             guard let hit = users.first(where: { !consumed.contains($0.message.id) && recordedAfter(prompt, $0.message, generation: generation) }) else { continue }
             consumed.insert(hit.message.id); matched.insert(prompt.id)
+        }
+        // If a confirmed send scrolled completely past the newest archive page (e.g. a mid-turn prompt
+        // absorbed while the phone was away, followed by long tool loops, compaction, or turn completion),
+        // the prompt's user record is no longer on this page and must not remain pinned at the bottom forever.
+        for prompt in prompts where !matched.contains(prompt.id) && prompt.delivery == .sent && prompt.generation == generation {
+            guard let afterSeq = prompt.afterSeq, let firstSeq, firstSeq > afterSeq else { continue }
+            if currentTurnCompleted || hasCompaction || agentSteps >= 3 {
+                matched.insert(prompt.id)
+            }
         }
         return prompts.filter { !matched.contains($0.id) }
     }

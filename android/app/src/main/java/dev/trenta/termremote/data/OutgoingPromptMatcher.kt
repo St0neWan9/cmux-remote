@@ -22,6 +22,8 @@ object OutgoingPromptMatcher {
         historyGeneration: String,
         messages: List<ChatMessage>,
         queuedPrompts: List<QueuedPromptInfo> = emptyList(),
+        confirmedSent: Boolean = false,
+        currentTurnCompleted: Boolean = false,
     ): Boolean {
         val wanted = normalized(text)
         if (wanted.isNotEmpty() && queuedPrompts.any { item ->
@@ -41,7 +43,21 @@ object OutgoingPromptMatcher {
         if (wanted.isNotEmpty() && users.any { recordedAfter(it) && normalized(it.text).contains(wanted) }) {
             return true
         }
-        return generation == historyGeneration && users.any { recordedAfter(it) }
+        if (generation == historyGeneration && users.any { recordedAfter(it) }) {
+            return true
+        }
+        // If a confirmed send scrolled completely past the newest archive page (e.g. a mid-turn prompt
+        // absorbed while the phone was away, followed by long tool loops, compaction, or turn completion),
+        // the prompt's user record is no longer on this page and must not remain pinned at the bottom forever.
+        val firstSeq = messages.firstOrNull()?.seq
+        if (confirmedSent && generation == historyGeneration && afterSeq != null && firstSeq != null && firstSeq > afterSeq) {
+            val hasCompaction = messages.any { it.kind == "status" && it.status == "context_compacted" }
+            val agentSteps = messages.count { it.role == "agent" || it.role == "assistant" }
+            if (currentTurnCompleted || hasCompaction || agentSteps >= 3) {
+                return true
+            }
+        }
+        return false
     }
 
     fun normalized(text: String): String =

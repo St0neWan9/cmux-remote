@@ -105,4 +105,61 @@ class OutgoingPromptMatcherTest {
             ),
         )
     }
+
+    @Test
+    fun aConfirmedPromptScrolledPastNewestPageClearsOnCompletionOrCompaction() {
+        val laterSingle = listOf(assistant("a2", 500))
+        // Still running with only one step past afterSeq: keep showing.
+        assertFalse(
+            OutgoingPromptMatcher.recorded(
+                text = "mid-turn question",
+                afterSeq = 200,
+                generation = "g1",
+                knownUserIDs = emptySet(),
+                historyGeneration = "g1",
+                messages = laterSingle,
+                confirmedSent = true,
+                currentTurnCompleted = false,
+            ),
+        )
+        // Turn completed after scrolling past afterSeq: clear confirmed send, keep unconfirmed.
+        assertTrue(
+            OutgoingPromptMatcher.recorded(
+                text = "mid-turn question",
+                afterSeq = 200,
+                generation = "g1",
+                knownUserIDs = emptySet(),
+                historyGeneration = "g1",
+                messages = laterSingle,
+                confirmedSent = true,
+                currentTurnCompleted = true,
+            ),
+        )
+        assertFalse(
+            OutgoingPromptMatcher.recorded(
+                text = "mid-turn question",
+                afterSeq = 200,
+                generation = "g1",
+                knownUserIDs = emptySet(),
+                historyGeneration = "g1",
+                messages = laterSingle,
+                confirmedSent = false,
+                currentTurnCompleted = true,
+            ),
+        )
+        // Compaction marker after scrolling past afterSeq also clears confirmed send.
+        val compacted = listOf(ChatMessage(id = "c1", seq = 900, role = "system", kind = "status", text = "", status = "context_compacted"))
+        assertTrue(
+            OutgoingPromptMatcher.recorded(
+                text = "mid-turn question",
+                afterSeq = 200,
+                generation = "g1",
+                knownUserIDs = emptySet(),
+                historyGeneration = "g1",
+                messages = compacted,
+                confirmedSent = true,
+                currentTurnCompleted = false,
+            ),
+        )
+    }
 }

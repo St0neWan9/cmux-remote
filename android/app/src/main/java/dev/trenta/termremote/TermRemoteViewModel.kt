@@ -2280,6 +2280,8 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                 historyGeneration = snapshot.generation,
                 messages = messages,
                 queuedPrompts = queuedPrompts,
+                confirmedSent = !ui.sending && !ui.outgoingUnconfirmed,
+                currentTurnCompleted = snapshot.currentTurnCompleted,
             )
         }
         val keepsSentTurn = dev.trenta.termremote.data.TurnClock.keepsSentTurn(
