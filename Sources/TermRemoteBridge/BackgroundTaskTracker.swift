@@ -32,6 +32,9 @@ struct BackgroundTaskTracker {
     /// A Monitor without `timeout_ms` uses the tool's default, and none outlives the tool's ceiling.
     static let monitorDefaultTimeout: TimeInterval = 300
     static let monitorMaximumTimeout: TimeInterval = 3_600
+    /// Stable task identifier used for an active Claude `/goal` loop tracked from `goal_status` attachments.
+    static let claudeGoalTaskID = "claude-goal"
+
     /// The tools that always detach: the call itself is the task, with no flag to read.
     ///
     /// `Monitor` watches a condition and `Workflow` runs a script; both return a task id at once, so
@@ -86,6 +89,9 @@ struct BackgroundTaskTracker {
             if recordType == "GENERIC" || recordType == "SYSTEM_MESSAGE" || recordType == "PLANNER_RESPONSE" {
                 Self.consumeAntigravity(value, recordType: recordType!, into: &state)
                 continue
+            }
+            if recordType == "attachment", let attachment = value["attachment"] as? [String: Any] {
+                Self.consumeClaudeGoalAttachment(attachment, into: &state)
             }
             let stamp = Self.timestamp(value["timestamp"] as? String)
             for call in Self.toolCalls(in: value) {
@@ -390,11 +396,82 @@ struct BackgroundTaskTracker {
             return (id, parts.joined(separator: "\n"))
         }
     }
+    /// Tracks Claude Code's active `/goal` loop (`attachment.type == "goal_status"`) so it surfaces
+    /// in the running background-tasks bar above the composer and clears once `met == true` or cleared.
+    private static func consumeClaudeGoalAttachment(_ attachment: [String: Any], into state: inout State) {
+        let kind = attachment["type"] as? String
+        if kind == "goal_status" {
+            let met = attachment["met"] as? Bool == true
+            let cleared = attachment["cleared"] as? Bool == true
+                || attachment["cancelled"] as? Bool == true
+                || attachment["canceled"] as? Bool == true
+            let condition = (attachment["condition"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !met && !cleared && !condition.isEmpty {
+                state.failed[claudeGoalTaskID] = nil
+                state.launched[claudeGoalTaskID] = Launch(
+                    task: BackgroundAgentTask(id: claudeGoalTaskID, tool: "Goal", summary: shorten(condition)),
+                    deadline: nil
+                )
+            } else {
+                state.launched[claudeGoalTaskID] = nil
+                state.failed[claudeGoalTaskID] = nil
+            }
+            return
+        }
+        if kind == "goal_cleared" || kind == "goal_met" {
+            state.launched[claudeGoalTaskID] = nil
+            state.failed[claudeGoalTaskID] = nil
+            return
+        }
+        if kind == "queued_command", let prompt = attachment["prompt"] as? String {
+            let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "Goal cleared" || trimmed.hasPrefix("Goal cleared:") {
+                state.launched[claudeGoalTaskID] = nil
+                state.failed[claudeGoalTaskID] = nil
+            }
+        }
+    }
+
+    /// Reads the latest full `/goal` condition text from a Claude transcript for the task detail sheet.
+    static func latestClaudeGoalText(inTranscript path: String) -> (condition: String, active: Bool)? {
+        guard let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return nil }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd(), end > 0 else { return nil }
+        let maxBytes: UInt64 = 16 * 1_048_576
+        let start = end > maxBytes ? end - maxBytes : 0
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.readToEnd(), !data.isEmpty else { return nil }
+        var text = String(decoding: data, as: UTF8.self)
+        if start > 0, let nl = text.firstIndex(of: "\n") { text = String(text[text.index(after: nl)...]) }
+        var latest: (condition: String, active: Bool)?
+        for line in text.split(separator: "\n") where line.contains("goal_status") || line.contains("goal_cleared") || line.contains("goal_met") || line.contains("Goal cleared") {
+            guard let raw = String(line).data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                  obj["type"] as? String == "attachment",
+                  let att = obj["attachment"] as? [String: Any] else { continue }
+            let kind = att["type"] as? String
+            if kind == "goal_status" {
+                let met = att["met"] as? Bool == true
+                let cleared = att["cleared"] as? Bool == true || att["cancelled"] as? Bool == true || att["canceled"] as? Bool == true
+                let condition = (att["condition"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !condition.isEmpty {
+                    latest = (condition, !met && !cleared)
+                } else if let prev = latest {
+                    latest = (prev.condition, false)
+                }
+            } else if kind == "goal_cleared" || kind == "goal_met" {
+                if let prev = latest { latest = (prev.condition, false) }
+            }
+        }
+        return latest
+    }
+
     /// Whether a row can carry either signal: a detached call, or a notice that finishes one.
     ///
     /// A tool that always detaches says so by name rather than by a flag, so its name is part of the test.
     private static func carriesASignal(_ line: String) -> Bool {
         if line.contains("task-notification") || line.contains("run_in_background") || line.contains("\"TaskStop\"") || line.contains("\"Agent\"") { return true }
+        if line.contains("\"goal_status\"") || line.contains("\"goal_cleared\"") || line.contains("\"goal_met\"") || line.contains("Goal cleared") { return true }
         // A launch result reports the task id that a later `TaskStop` names.
         if line.contains("running in background with ID") || line.contains("Monitor started (task") || line.contains("agentId:") { return true }
         // A Workflow's launch result says "Workflow launched in background. Task ID: …"; the row names no tool, so

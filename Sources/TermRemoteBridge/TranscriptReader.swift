@@ -61,6 +61,23 @@ public actor TranscriptReader {
     /// Records whose first window scan is running off the actor. A scan of a long record takes seconds, and the
     /// actor serves every conversation, so the newest page never waits for one.
     private var archiveScansInFlight: Set<String> = []
+    private struct CachedArchiveNewest {
+        let inode: String
+        let size: Int
+        let modified: Date?
+        let generation: String
+        let count: Int
+        let reportsBackgroundTasks: Bool
+        let runningTasks: [BackgroundAgentTask]?
+        let page: ConversationArchivePage
+    }
+    /// Bounded LRU cache for newest-page archive reads (`cursor == nil`), keyed by `path\0count`.
+    /// Eliminates redundant 512 KiB JSONL re-parses between a subscription tick and the phone's
+    /// immediate refresh, or when reopening an unchanged conversation.
+    private var archiveNewestCache: [String: CachedArchiveNewest] = [:]
+    private var archiveNewestOrder: [String: Int] = [:]
+    private var archiveNewestSequence = 0
+    private static let archiveNewestCapacity = 64
     private static let archiveScanConcurrency = 2
     private static let capacity = 32
     /// How long a retried background agent's own record counts as proof that it is running again.
@@ -465,6 +482,7 @@ public actor TranscriptReader {
     private struct ArchiveMetadata {
         let inode: String
         let creationDate: Date?
+        let modified: Date?
         let size: Int
     }
     private struct ArchiveCursor: Codable {
@@ -485,7 +503,9 @@ public actor TranscriptReader {
                 throw BridgeError("history_unavailable", "The conversation record size is unavailable.", status: 404)
             }
             return ArchiveMetadata(inode: "\(attributes[.systemFileNumber] ?? "unknown")",
-                                   creationDate: attributes[.creationDate] as? Date, size: size)
+                                   creationDate: attributes[.creationDate] as? Date,
+                                   modified: attributes[.modificationDate] as? Date,
+                                   size: size)
         } catch let error as BridgeError { throw error }
         catch { throw BridgeError("history_unavailable", "No readable conversation record is available.", status: 404) }
     }
@@ -528,6 +548,16 @@ public actor TranscriptReader {
         // The newest page's running tasks come from the whole read window, not from its own small chunk.
         let newestTasks = cursor == nil && reportsBackgroundTasks
             ? try archiveRunningTasks(path: path, inode: metadata.inode, size: metadata.size) : nil
+        let cacheKey = cursor == nil ? "\(path)\u{0}\(count)" : nil
+        if let cacheKey, let cached = archiveNewestCache[cacheKey],
+           cached.inode == metadata.inode, cached.size == metadata.size, cached.modified == metadata.modified,
+           cached.generation == generation, cached.count == count,
+           cached.reportsBackgroundTasks == reportsBackgroundTasks,
+           cached.runningTasks == newestTasks {
+            archiveNewestSequence += 1
+            archiveNewestOrder[cacheKey] = archiveNewestSequence
+            return cached.page
+        }
         var windowEnd = end
         for attempt in 0..<8 {
             let start = max(0, windowEnd - window)
@@ -536,7 +566,15 @@ public actor TranscriptReader {
             let page = try archivePage(chunk: chunk, chunkStart: start, count: count, generation: generation,
                                        agent: agent, transcriptPath: path, newest: cursor == nil && attempt == 0,
                                        reportsBackgroundTasks: reportsBackgroundTasks, runningTasks: newestTasks)
-            if !page.snapshot.messages.isEmpty || start == 0 { return page }
+            if !page.snapshot.messages.isEmpty || start == 0 {
+                if let cacheKey {
+                    storeArchiveNewest(CachedArchiveNewest(inode: metadata.inode, size: metadata.size, modified: metadata.modified,
+                                                           generation: generation, count: count,
+                                                           reportsBackgroundTasks: reportsBackgroundTasks,
+                                                           runningTasks: newestTasks, page: page), for: cacheKey)
+                }
+                return page
+            }
             windowEnd = start
         }
         // Eight empty chunks in a row is not a page; hand the reader the offset reached so its next request keeps
@@ -545,6 +583,16 @@ public actor TranscriptReader {
         return ConversationArchivePage(snapshot: ConversationSnapshot(messages: [], hasMore: !finished, generation: generation, clipped: false),
                                        nextCursor: finished ? nil : encodeArchiveCursor(generation: generation, offset: windowEnd),
                                        complete: finished)
+    }
+    private func storeArchiveNewest(_ entry: CachedArchiveNewest, for key: String) {
+        if archiveNewestCache[key] == nil, archiveNewestCache.count >= Self.archiveNewestCapacity,
+           let evicted = archiveNewestOrder.min(by: { $0.value < $1.value })?.key {
+            archiveNewestCache[evicted] = nil
+            archiveNewestOrder[evicted] = nil
+        }
+        archiveNewestSequence += 1
+        archiveNewestOrder[key] = archiveNewestSequence
+        archiveNewestCache[key] = entry
     }
     /// One bounded read. Cancellation is checked before and during the read, so a request abandoned
     /// while a large chunk is in flight releases the record immediately.

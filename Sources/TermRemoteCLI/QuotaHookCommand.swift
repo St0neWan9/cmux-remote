@@ -14,9 +14,9 @@ struct QuotaHookCommand {
     func run(options: CLIOptions, state: BridgeState) throws {
         guard let agent = options.value("agent"), QuotaStatusLineInstaller.supportedAgents.contains(agent) else { return }
         let input = readBoundedStdin()
-        if !input.isEmpty, let entry = QuotaStatusLineParser().parseStatusLine(agent: agent, data: input) {
+        if !input.isEmpty, let observation = QuotaStatusLineParser().parseStatusLineObservation(agent: agent, data: input) {
             let spool = QuotaSpool(directory: state.directory.appendingPathComponent("quota", isDirectory: true))
-            try? spool.write(entry)
+            try? spool.mergeWrite(observation.entry, sessionTag: observation.sessionTag)
         }
         if let encoded = options.value("chain"),
            let data = Data(base64Encoded: encoded),

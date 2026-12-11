@@ -29,6 +29,9 @@ public actor TuiControlAdapter: CmuxControlling {
     private let modelSwitch: CodexModelSwitch
     /// The gap between the keys of a menu answer, so each arrives as its own keypress.
     private let keyPause: Duration
+    /// One-shot reuse for `SessionService.readSessions()`, which asks for `vault.sessions`
+    /// followed immediately by `chat.sessions.dump`. Consumed on use and cleared on mutations.
+    private var pendingDumpRows: (rows: [JSONValue], at: ContinuousClock.Instant)?
     public init(client: any TuiResourceRequesting, transcripts: TuiTranscriptLocator, attachments: TuiAttachmentStore? = nil, decisions: MutationLedger = MutationLedger(), archive: TuiBindingRepository? = nil,
                 restoreChecks: Int = 8, restoreInterval: Duration = .milliseconds(150), journalWindow: UInt64 = 20_000, keyPause: Duration = .milliseconds(250)) {
         self.client = client; self.transcripts = transcripts; self.attachments = attachments; self.decisions = decisions; self.archive = archive
@@ -54,6 +57,12 @@ public actor TuiControlAdapter: CmuxControlling {
                 .array.map { rows in Set(rows.flatMap { ($0["attached_terminal_ids"].array ?? []).compactMap(\.string) }) }
             return .object(["workspaces": .array(try await snapshot(attachedTerminalIDs: attached).occupiedWorkspaces)])
         case "vault.sessions", "chat.sessions.dump":
+            if method == "chat.sessions.dump", let cached = pendingDumpRows {
+                pendingDumpRows = nil
+                if ContinuousClock.now - cached.at < .seconds(2) {
+                    return .object(["sessions": .array(cached.rows), "discovery_limit": .number(200)])
+                }
+            }
             let current = try await snapshot()
             let liveIDs = Set(current.bindings.map(\.id))
             let claimed = Set(current.bindings.map(\.surfaceID))
@@ -61,6 +70,7 @@ public actor TuiControlAdapter: CmuxControlling {
             let bindings = catalog.values.sorted { $0.id < $1.id }
             let paths = method == "vault.sessions" ? try transcripts.locate(Array(bindings)) : [:]
             var rows: [JSONValue] = []
+            var dumpRows: [JSONValue] = []
             for binding in bindings {
                 var row = descriptor(binding)
                 // An Agent the daemon has not re-registered after a resume, on a terminal that is still running, is a
@@ -91,10 +101,14 @@ public actor TuiControlAdapter: CmuxControlling {
                    current.terminalTitles[binding.terminal]?.hasPrefix("✳") == true {
                     row["state"] = .string("idle"); row["status"] = .string("idle")
                 }
+                if method == "vault.sessions" { dumpRows.append(.object(row)) }
                 if let path = paths[binding.id] {
                     row["file"] = .string(path)
                 }
                 rows.append(.object(row))
+            }
+            if method == "vault.sessions" {
+                pendingDumpRows = (dumpRows, .now)
             }
             return .object(["sessions": .array(rows), "discovery_limit": .number(200)])
         case "feed.list":
@@ -435,6 +449,7 @@ public actor TuiControlAdapter: CmuxControlling {
     /// Applies one daemon mutation and returns the revision its receipt reports.
     @discardableResult
     private func effect(_ operation: String, fields: [String: JSONValue], key: String, generation: String) async throws -> String {
+        pendingDumpRows = nil
         let result = try await client.resource(operation, params: fields, idempotencyKey: key)
         guard result["value"].object != nil, result["generation"].string == generation,
               let revision = result["revision"].string, UInt64(revision) != nil, result["replayed"].bool != nil else {

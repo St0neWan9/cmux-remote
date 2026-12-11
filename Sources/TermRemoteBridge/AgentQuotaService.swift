@@ -15,8 +15,10 @@ public actor AgentQuotaService {
     private let executablePath: String?
     private let parser = QuotaStatusLineParser()
     private let installer = QuotaStatusLineInstaller()
+    private let merger = QuotaWindowMerger()
     private var claudeScreenEntry: AgentQuotaEntry?
     private var cachedCodex: (entry: AgentQuotaEntry, at: Date)?
+    private var lastLiveCodex: (entry: AgentQuotaEntry, at: Date)?
     private var cachedClaudeFile: (snapshot: ClaudeQuotaCacheReader.Snapshot?, at: Date)?
     private let cacheTTL: TimeInterval
     private let codexLiveTTL: TimeInterval
@@ -72,6 +74,7 @@ public actor AgentQuotaService {
     private func claudeEntry(now: Date, forceRefresh: Bool) -> AgentQuotaEntry {
         let installed = isStatusLineInstalled(at: home.appendingPathComponent(".claude/settings.json"))
         let spooled = spool.read(agent: "claude")
+        let spooledMeta = spool.readMeta(agent: "claude")
         let screen = claudeScreenEntry
         let cached = currentClaudeCache(now: now, forceRefresh: forceRefresh)
         let spoolLeads = spooled != nil && (spooled?.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast)
@@ -80,28 +83,67 @@ public actor AgentQuotaService {
         let apiLeads = spoolLeads && spooled?.billing == "api"
         let planTier = apiLeads ? nil : (spooled?.planTier ?? cached?.planTier)
 
-        // Merge baseline cached utilization (plan tier + 5h/7d + Fable/scoped limits) with live statusLine & screen ticks.
+        // Merge baseline cached utilization (plan tier + 5h/7d + Fable/scoped limits) with live
+        // statusLine & screen ticks. `~/.claude.json` (`cachedUsageUtilization.fetchedAtMs`) is a
+        // direct server-side API fetch (e.g. from `/usage`), so when it is strictly newer than the
+        // last time a spooled window actually changed, it supersedes older high-water readings
+        // (such as after applying a Claude quota reset card). Conversely, a verified live reset in
+        // the spool (`windowResetAt`) supersedes an older pre-reset `~/.claude.json`.
         var merged: [String: (window: AgentQuotaWindow, updatedAt: Date)] = [:]
+        let cachedStamp = cached?.updatedAt ?? .distantPast
         if let cached, !apiLeads {
-            let stamp = cached.updatedAt ?? .distantPast
             for w in cached.windows {
-                merged[canonicalClaudeKey(w)] = (w, stamp)
+                let key = merger.canonicalKey(for: w, agent: "claude")
+                merged[key] = (w, cachedStamp)
             }
         }
+        var freshStatusLineKeys = Set<String>()
+        var cacheSupersededSpool = false
         if let spooled {
-            let stamp = spooled.updatedAt ?? .distantPast
+            let entryStamp = spooled.updatedAt ?? .distantPast
+            let isFreshSpool = now.timeIntervalSince(entryStamp) < 600
             for w in spooled.windows {
-                let key = canonicalClaudeKey(w)
-                if let existing = merged[key], existing.updatedAt > stamp { continue }
-                merged[key] = (w, stamp)
+                let key = merger.canonicalKey(for: w, agent: "claude")
+                if isFreshSpool { freshStatusLineKeys.insert(key) }
+                let windowChangedStamp = spooledMeta?.windowChangedAt[key] ?? entryStamp
+                let windowResetAt = spooledMeta?.windowResetAt[key]
+                if let existing = merged[key] {
+                    let existingExpired = existing.window.resetsAt.map { $0 <= now && $0.timeIntervalSince1970 > 86_400 } ?? false
+                    let incomingActive = w.resetsAt.map { $0 > now } ?? false
+                    let existingActive = existing.window.resetsAt.map { $0 > now } ?? false
+                    let incomingExpired = w.resetsAt.map { $0 <= now && $0.timeIntervalSince1970 > 86_400 } ?? false
+
+                    if cached != nil && !apiLeads && cachedStamp > windowChangedStamp.addingTimeInterval(5) && !(incomingActive && existingExpired) {
+                        // Direct `/usage` fetch is strictly fresher than when this spooled bucket last changed.
+                        merged[key] = existing
+                        cacheSupersededSpool = true
+                    } else if let windowResetAt, windowResetAt > cachedStamp, !(existingActive && incomingExpired) {
+                        // Verified live downward reset in statusLine supersedes older `~/.claude.json`.
+                        merged[key] = (w, windowChangedStamp)
+                    } else {
+                        merged[key] = merger.choose(existing: existing.window, existingUpdatedAt: existing.updatedAt,
+                                                    incoming: w, incomingUpdatedAt: windowChangedStamp, now: now)
+                    }
+                } else {
+                    merged[key] = (w, windowChangedStamp)
+                }
             }
         }
         if let screen, !apiLeads {
             let stamp = screen.updatedAt ?? .distantPast
             for w in screen.windows {
-                let key = canonicalClaudeKey(w)
-                if let existing = merged[key], existing.updatedAt > stamp { continue }
-                merged[key] = (w, stamp)
+                let key = merger.canonicalKey(for: w, agent: "claude")
+                // Structured statusLine JSON carries exact percentages and epoch reset timestamps.
+                // A terminal banner only carries 12-hour clock text and can linger in scrollback across
+                // turns, so when fresh statusLine data exists for this bucket, never let a stale banner
+                // override it.
+                if freshStatusLineKeys.contains(key) { continue }
+                if let existing = merged[key] {
+                    merged[key] = merger.choose(existing: existing.window, existingUpdatedAt: existing.updatedAt,
+                                                incoming: w, incomingUpdatedAt: stamp, now: now)
+                } else {
+                    merged[key] = (w, stamp)
+                }
             }
         }
 
@@ -127,10 +169,14 @@ public actor AgentQuotaService {
 
         let source: String
         let newestUpdate: Date?
-        if let spooled, (spooled.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast) {
+        if cacheSupersededSpool, let cached {
+            source = spooled?.source ?? "transcript"
+            newestUpdate = max(spooled?.updatedAt ?? .distantPast, cached.updatedAt ?? .distantPast)
+        } else if let spooled, (spooled.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast) {
             source = spooled.source
             newestUpdate = spooled.updatedAt
-        } else if let screen, (screen.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast) {
+        } else if let screen, !apiLeads, freshStatusLineKeys.isEmpty,
+                  (screen.updatedAt ?? .distantPast) >= (cached?.updatedAt ?? .distantPast) {
             source = screen.source
             newestUpdate = screen.updatedAt
         } else if let cached, !cached.windows.isEmpty {
@@ -217,12 +263,6 @@ public actor AgentQuotaService {
         )
     }
 
-    private func canonicalClaudeKey(_ window: AgentQuotaWindow) -> String {
-        if window.scope == "five_hour", window.model == nil { return "claude:five_hour" }
-        if window.scope == "weekly", window.model == nil { return "claude:seven_day" }
-        return window.id
-    }
-
     private func currentClaudeCache(now: Date, forceRefresh: Bool) -> ClaudeQuotaCacheReader.Snapshot? {
         if !forceRefresh, let cached = cachedClaudeFile, now.timeIntervalSince(cached.at) < cacheTTL {
             return cached.snapshot
@@ -240,11 +280,20 @@ public actor AgentQuotaService {
             }
         }
         if let codexAppServer, let live = await codexAppServer.read(now: now) {
+            lastLiveCodex = (live, now)
             cachedCodex = (live, now)
             return live
         }
-        let raw = codex.read()
-        let normalizedWindows = raw.windows.map { w -> AgentQuotaWindow in
+        let raw = codex.read(now: now)
+        // If `codex app-server` transiently timed out, merge with the recent live reading instead of
+        // letting older transcript files (often with expired reset timestamps) flip Codex back to 100%.
+        let base: AgentQuotaEntry
+        if let recentLive = lastLiveCodex, now.timeIntervalSince(recentLive.at) < 900 {
+            base = raw.windows.isEmpty ? recentLive.entry : merger.merge(existing: recentLive.entry, incoming: raw, now: now)
+        } else {
+            base = raw
+        }
+        let normalizedWindows = base.windows.map { w -> AgentQuotaWindow in
             if let resetsAt = w.resetsAt, resetsAt <= now, w.remainingPercent != nil {
                 return AgentQuotaWindow(
                     id: w.id,
@@ -262,12 +311,12 @@ public actor AgentQuotaService {
             return w
         }.sorted(by: QuotaStatusLineParser.windowOrder)
         let fresh = AgentQuotaEntry(
-            agent: raw.agent,
-            planTier: raw.planTier,
-            source: raw.source,
-            updatedAt: raw.updatedAt,
+            agent: base.agent,
+            planTier: base.planTier,
+            source: base.source,
+            updatedAt: base.updatedAt,
             windows: normalizedWindows,
-            statuslineInstalled: raw.statuslineInstalled
+            statuslineInstalled: base.statuslineInstalled
         )
         cachedCodex = (fresh, now)
         return fresh

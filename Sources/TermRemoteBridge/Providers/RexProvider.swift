@@ -26,6 +26,14 @@ public actor RexProvider: TerminalProvider {
         }
     }
 
+    /// One full pass across Rex spaces and terminals, shared across agent discovery,
+    /// hook-spool matching, and unbound terminal listing so `rows()` never rescans.
+    public struct WorkspaceScan: Sendable {
+        public let spaces: [SpaceDescriptor]
+        public let terminalsBySpace: [String: [TerminalDescriptor]]
+        public let terminalByBlock: [String: TerminalDescriptor]
+    }
+
     private struct TerminalRef: Sendable {
         let space: String
         let session: String
@@ -224,6 +232,74 @@ public actor RexProvider: TerminalProvider {
         try await snapshot(terminalID: terminalID, vtOnly: false, sinceRevision: nil)
     }
 
+    /// Reads bounded plain-text screen tail in 1–2 RPCs without fetching styled VT bytes
+    /// or terminal dimensions. When scrollback exceeds `maxBytes`, jumps directly to the tail
+    /// via `total` so the live bottom viewport is always returned quickly.
+    public func textSnapshot(terminalID: String, maxBytes: Int = 131_072) async throws -> String {
+        let ref = try await reference(terminalID)
+        do {
+            let bound = min(max(maxBytes, 8_192), ProviderDirectory.maximumScreenBytes)
+            let result = try await client.request("com.superlogical.terminal.format", [
+                "session_id": .string(ref.session), "block_id": .string(ref.block),
+                // Keep trailing spaces: Claude's prompt prefix is a no-break
+                // space and Codex's is a regular space, and trimming erases
+                // the exact row that proves the input line is empty.
+                "args": .object(["format": .string("text"), "trim": .bool(false), "unwrap": .bool(true),
+                                 "max_bytes": .number(Double(bound))])
+            ])
+            var buffer = Data((result["content"].string ?? "").utf8)
+            var cursor = result["id"].int
+            var offset = buffer.count
+            var trimmedFromHead = false
+            var pagesRead = 0
+            let maxPages = 32
+
+            if let id = cursor, let total = result["total"].int, total > bound {
+                let tailStart = max(offset, total - bound)
+                if tailStart > offset {
+                    buffer.removeAll(keepingCapacity: true)
+                    offset = tailStart
+                    trimmedFromHead = true
+                }
+                cursor = id
+            } else if buffer.count > bound {
+                buffer = Data(buffer.suffix(bound))
+                trimmedFromHead = true
+            }
+
+            while let id = cursor, pagesRead < maxPages {
+                pagesRead += 1
+                let page = try await client.request("com.superlogical.terminal.blob_read", [
+                    "session_id": .string(ref.session), "block_id": .string(ref.block),
+                    "args": .object(["id": .number(Double(id)), "offset": .number(Double(offset)), "max_bytes": .number(65_536)])
+                ])
+                guard let chunk = page["data"].string else { break }
+                let chunkBytes = Data(chunk.utf8)
+                if chunkBytes.isEmpty { break }
+                offset += chunkBytes.count
+                buffer.append(chunkBytes)
+                if buffer.count > bound * 2 {
+                    buffer = Data(buffer.suffix(bound))
+                    trimmedFromHead = true
+                }
+                cursor = page["eof"].bool == true ? nil : page["id"].int
+            }
+
+            if buffer.count > bound {
+                buffer = Data(buffer.suffix(bound))
+                trimmedFromHead = true
+            }
+            if trimmedFromHead, let nl = buffer.firstIndex(of: 0x0A), nl + 1 < buffer.endIndex {
+                buffer = Data(buffer[(nl + 1)...])
+            }
+            markAvailable(nil)
+            return String(decoding: buffer, as: UTF8.self)
+        } catch {
+            markUnavailable(error)
+            throw error
+        }
+    }
+
     public func snapshot(terminalID: String, vtOnly: Bool, sinceRevision: String?) async throws -> TerminalSnapshot {
         let ref = try await reference(terminalID)
         do {
@@ -343,18 +419,44 @@ public actor RexProvider: TerminalProvider {
         }
     }
 
+    /// Scans all Rex spaces and their terminals once, building an O(1) lookup by native block id.
+    public func scanWorkspaces() async throws -> WorkspaceScan {
+        let allSpaces = try await spaces()
+        var bySpace: [String: [TerminalDescriptor]] = [:]
+        var byBlock: [String: TerminalDescriptor] = [:]
+        for space in allSpaces {
+            guard let items = try? await terminals(spaceID: space.id) else { continue }
+            bySpace[space.id] = items
+            for terminal in items {
+                if let block = terminalRefs[terminal.id]?.block {
+                    byBlock[block] = terminal
+                }
+            }
+        }
+        return WorkspaceScan(spaces: allSpaces, terminalsBySpace: bySpace, terminalByBlock: byBlock)
+    }
+
     /// Conversations whose block foreground is a verified Agent process (Claude or
     /// Antigravity) proved by the Agent's own local registry or presence lock. A Codex
     /// block stays a terminal until a hook binding exists.
     public func conversationTargets(registry: ClaudeProcessRegistry,
                                     antigravity: AntigravityProcessRegistry? = nil,
                                     roots: [URL]) async throws -> [ConversationTarget] {
+        guard isLocalHost else { return [] }
+        let scan = try await scanWorkspaces()
+        return await conversationTargets(in: scan, registry: registry, antigravity: antigravity, roots: roots)
+    }
+
+    public func conversationTargets(in scan: WorkspaceScan,
+                                    registry: ClaudeProcessRegistry,
+                                    antigravity: AntigravityProcessRegistry? = nil,
+                                    roots: [URL]) async -> [ConversationTarget] {
         // A pid on another machine has nothing to do with this Mac's local
         // registries. Remote Agent binding needs a remote transcript source.
         guard isLocalHost else { return [] }
         var result: [ConversationTarget] = []
-        for space in try await spaces() {
-            guard let items = try? await terminals(spaceID: space.id) else { continue }
+        for space in scan.spaces {
+            guard let items = scan.terminalsBySpace[space.id] else { continue }
             for terminal in items {
                 guard let pid = terminal.processID else { continue }
                 if terminal.processName == "claude",

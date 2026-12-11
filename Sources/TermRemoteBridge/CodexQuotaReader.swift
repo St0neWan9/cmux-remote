@@ -14,10 +14,14 @@ public struct CodexQuotaReader: Sendable {
             .resolvingSymlinksInPath().standardizedFileURL
     }
 
-    public func read() -> AgentQuotaEntry {
+    public func read(now: Date = Date()) -> AgentQuotaEntry {
         let sessionsRoot = codexRoot.appendingPathComponent("sessions", isDirectory: true)
         let files = newestSessionFiles(under: sessionsRoot, limit: Self.maxFiles)
-        var latestByLimit: [String: (timestamp: Date, payload: [String: Any])] = [:]
+        let merger = QuotaWindowMerger()
+        var mergedWindows: [String: (window: AgentQuotaWindow, updatedAt: Date)] = [:]
+        var newestUpdate: Date?
+        var planTier: String?
+        var creditsBest: (window: AgentQuotaWindow, updatedAt: Date)?
 
         for file in files {
             for line in tailLines(of: file, maxBytes: Self.maxTailBytes) {
@@ -29,70 +33,65 @@ public struct CodexQuotaReader: Sendable {
                 let limitID = (limits["limit_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "codex"
                 let stamp = parseISO(root["timestamp"] as? String)
                     ?? ((try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
-                if let previous = latestByLimit[limitID], previous.timestamp >= stamp { continue }
-                latestByLimit[limitID] = (stamp, limits)
+                if newestUpdate == nil || stamp > newestUpdate! { newestUpdate = stamp }
+                if planTier == nil, let rawPlan = limits["plan_type"] as? String, !rawPlan.isEmpty {
+                    planTier = rawPlan.capitalized
+                }
+                let limitName = (limits["limit_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let modelLabel: String? = (limitID == "codex" && (limitName == nil || limitName?.isEmpty == true))
+                    ? nil
+                    : (limitName?.isEmpty == false ? limitName : limitID)
+
+                for slot in ["primary", "secondary"] {
+                    guard let bucket = limits[slot] as? [String: Any],
+                          let used = number(bucket["used_percent"]) else { continue }
+                    let clampedUsed = min(100, max(0, used))
+                    let remaining = min(100, max(0, 100 - clampedUsed))
+                    let minutes = (bucket["window_minutes"] as? NSNumber)?.intValue
+                    let resetsAt = number(bucket["resets_at"]).flatMap { $0 > 86_400 ? Date(timeIntervalSince1970: $0) : nil }
+                    let (scope, windowTag) = classifyWindow(minutes: minutes, slot: slot)
+                    let label = modelLabel.map { "\($0) \(windowTag)" } ?? windowTag
+                    let id = "codex:\(limitID):\(slot)"
+                    let window = AgentQuotaWindow(
+                        id: id,
+                        label: label,
+                        scope: scope,
+                        model: modelLabel,
+                        windowMinutes: minutes,
+                        remainingPercent: remaining,
+                        usedPercent: clampedUsed,
+                        resetsAt: resetsAt
+                    )
+                    if let existing = mergedWindows[id] {
+                        mergedWindows[id] = merger.choose(existing: existing.window, existingUpdatedAt: existing.updatedAt,
+                                                          incoming: window, incomingUpdatedAt: stamp, now: now)
+                    } else {
+                        mergedWindows[id] = (window, stamp)
+                    }
+                }
+
+                if let credits = limits["credits"] as? [String: Any],
+                   credits["has_credits"] as? Bool == true,
+                   credits["unlimited"] as? Bool != true,
+                   let balance = number(credits["balance"]), balance >= 0 {
+                    let window = AgentQuotaWindow(
+                        id: "codex:credits",
+                        label: "Credits",
+                        scope: "credits",
+                        remainingAmount: balance
+                    )
+                    if creditsBest == nil || stamp >= creditsBest!.updatedAt {
+                        creditsBest = (window, stamp)
+                    }
+                }
             }
         }
 
-        guard !latestByLimit.isEmpty else {
+        var windows = mergedWindows.values.map(\.window)
+        if let creditsBest { windows.append(creditsBest.window) }
+        guard !windows.isEmpty else {
             return AgentQuotaEntry(agent: "codex", planTier: nil, source: "unavailable", updatedAt: nil, windows: [])
         }
-
-        var windows: [AgentQuotaWindow] = []
-        var newestUpdate: Date?
-        var planTier: String?
-        var addedCredits = false
-
-        for limitID in latestByLimit.keys.sorted(by: { lhs, rhs in
-            if lhs == "codex" { return true }
-            if rhs == "codex" { return false }
-            return lhs < rhs
-        }) {
-            guard let item = latestByLimit[limitID] else { continue }
-            if newestUpdate == nil || item.timestamp > newestUpdate! { newestUpdate = item.timestamp }
-            if planTier == nil, let rawPlan = item.payload["plan_type"] as? String, !rawPlan.isEmpty {
-                planTier = rawPlan.capitalized
-            }
-            let limitName = (item.payload["limit_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let modelLabel: String? = (limitID == "codex" && (limitName == nil || limitName?.isEmpty == true))
-                ? nil
-                : (limitName?.isEmpty == false ? limitName : limitID)
-
-            for slot in ["primary", "secondary"] {
-                guard let bucket = item.payload[slot] as? [String: Any],
-                      let used = number(bucket["used_percent"]) else { continue }
-                let clampedUsed = min(100, max(0, used))
-                let remaining = min(100, max(0, 100 - clampedUsed))
-                let minutes = (bucket["window_minutes"] as? NSNumber)?.intValue
-                let resetsAt = number(bucket["resets_at"]).flatMap { $0 > 86_400 ? Date(timeIntervalSince1970: $0) : nil }
-                let (scope, windowTag) = classifyWindow(minutes: minutes, slot: slot)
-                let label = modelLabel.map { "\($0) \(windowTag)" } ?? windowTag
-                windows.append(AgentQuotaWindow(
-                    id: "codex:\(limitID):\(slot)",
-                    label: label,
-                    scope: scope,
-                    model: modelLabel,
-                    windowMinutes: minutes,
-                    remainingPercent: remaining,
-                    usedPercent: clampedUsed,
-                    resetsAt: resetsAt
-                ))
-            }
-
-            if !addedCredits, let credits = item.payload["credits"] as? [String: Any],
-               credits["has_credits"] as? Bool == true,
-               credits["unlimited"] as? Bool != true,
-               let balance = number(credits["balance"]), balance >= 0 {
-                addedCredits = true
-                windows.append(AgentQuotaWindow(
-                    id: "codex:credits",
-                    label: "Credits",
-                    scope: "credits",
-                    remainingAmount: balance
-                ))
-            }
-        }
-
         windows.sort(by: QuotaStatusLineParser.windowOrder)
         return AgentQuotaEntry(
             agent: "codex",

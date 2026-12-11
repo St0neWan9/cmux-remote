@@ -485,4 +485,401 @@ import TermRemoteClient
         #expect(codex.windows[2].remainingPercent == 95)
         #expect(codex.windows[3].remainingAmount == 57989.884005)
     }
+
+    @Test func mergeWriteBlocksStaleIdleSessionsAndAcceptsRealRollover() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let spool = QuotaSpool(directory: root.appendingPathComponent("quota", isDirectory: true))
+        let now = Date(timeIntervalSince1970: 1_796_830_000)
+        let activeReset = now.addingTimeInterval(4 * 3600)
+        let expiredReset = now.addingTimeInterval(-3600)
+        let nextCycleReset = now.addingTimeInterval(9 * 3600)
+
+        // 1. Active Claude session writes 54% used (46% remaining).
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now,
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 46, usedPercent: 54, resetsAt: activeReset)],
+            statuslineInstalled: true
+        ), now: now)
+
+        // 2. Idle session from earlier in the same 5h window ticks with stale 10% used (90% remaining) -> ignored.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(2),
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 90, usedPercent: 10, resetsAt: activeReset)],
+            statuslineInstalled: true
+        ), now: now.addingTimeInterval(2))
+        #expect(spool.read(agent: "claude")?.windows.first?.remainingPercent == 46)
+
+        // 3. Idle session from an older expired window ticks with resetsAt <= now -> ignored (never flips to 100%).
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(4),
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 85, usedPercent: 15, resetsAt: expiredReset)],
+            statuslineInstalled: true
+        ), now: now.addingTimeInterval(4))
+        let afterExpired = try #require(spool.read(agent: "claude")?.windows.first)
+        #expect(afterExpired.remainingPercent == 46)
+        #expect(afterExpired.resetsAt == activeReset)
+
+        // 4. Active session consumes more quota -> monotonic update accepted.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(6),
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 38, usedPercent: 62, resetsAt: activeReset)],
+            statuslineInstalled: true
+        ), now: now.addingTimeInterval(6))
+        #expect(spool.read(agent: "claude")?.windows.first?.remainingPercent == 38)
+
+        // 5. Real billing window rollover (strictly newer future resetsAt) -> accepted immediately.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(8),
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 95, usedPercent: 5, resetsAt: nextCycleReset)],
+            statuslineInstalled: true
+        ), now: now.addingTimeInterval(8))
+        let rolled = try #require(spool.read(agent: "claude")?.windows.first)
+        #expect(rolled.remainingPercent == 95)
+        #expect(rolled.resetsAt == nextCycleReset)
+    }
+
+    @Test func mergeWritePreservesAntigravityPoolsAndRejectsUnstartedIdleOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let spool = QuotaSpool(directory: root.appendingPathComponent("quota", isDirectory: true))
+        let now = Date(timeIntervalSince1970: 1_796_830_000)
+        let reset5h = now.addingTimeInterval(3 * 3600)
+        let reset7d = now.addingTimeInterval(3 * 86_400)
+
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "antigravity",
+            planTier: "Google AI Ultra",
+            source: "statusline",
+            updatedAt: now,
+            windows: [
+                AgentQuotaWindow(id: "antigravity:gemini-5h", label: "Gemini 5h", scope: "five_hour", model: "Gemini", windowMinutes: 300, remainingPercent: 95, usedPercent: 5, resetsAt: reset5h),
+                AgentQuotaWindow(id: "antigravity:gemini-weekly", label: "Gemini 7d", scope: "weekly", model: "Gemini", windowMinutes: 10_080, remainingPercent: 28, usedPercent: 72, resetsAt: reset7d),
+                AgentQuotaWindow(id: "antigravity:3p-5h", label: "Third-Party 5h", scope: "five_hour", model: "Third-Party", windowMinutes: 300, remainingPercent: 0, usedPercent: 100, resetsAt: reset5h),
+                AgentQuotaWindow(id: "antigravity:3p-weekly", label: "Third-Party 7d", scope: "weekly", model: "Third-Party", windowMinutes: 10_080, remainingPercent: 3, usedPercent: 97, resetsAt: reset7d),
+            ],
+            statuslineInstalled: true
+        ), now: now)
+
+        // Idle session only reports 3P with an unstarted 100% 5h bucket (resetsAt == nil) and stale 80% weekly.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "antigravity",
+            planTier: "Google AI Ultra",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(3),
+            windows: [
+                AgentQuotaWindow(id: "antigravity:3p-5h", label: "Third-Party 5h", scope: "five_hour", model: "Third-Party", windowMinutes: 300, remainingPercent: 100, usedPercent: 0, resetsAt: nil),
+                AgentQuotaWindow(id: "antigravity:3p-weekly", label: "Third-Party 7d", scope: "weekly", model: "Third-Party", windowMinutes: 10_080, remainingPercent: 80, usedPercent: 20, resetsAt: reset7d),
+            ],
+            statuslineInstalled: true
+        ), now: now.addingTimeInterval(3))
+
+        let merged = try #require(spool.read(agent: "antigravity"))
+        #expect(merged.windows.count == 4)
+        #expect(merged.windows.first { $0.id == "antigravity:gemini-5h" }?.remainingPercent == 95)
+        #expect(merged.windows.first { $0.id == "antigravity:3p-5h" }?.remainingPercent == 0)
+        #expect(merged.windows.first { $0.id == "antigravity:3p-weekly" }?.remainingPercent == 3)
+    }
+
+    @Test func staleClaudeScreenBannerDoesNotOverrideFreshStatusLine() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_796_830_000)
+        let spool = QuotaSpool(directory: state.appendingPathComponent("quota", isDirectory: true))
+        try spool.write(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: now.addingTimeInterval(-30),
+            windows: [AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                       remainingPercent: 49, usedPercent: 51, resetsAt: now.addingTimeInterval(4 * 3600))],
+            statuslineInstalled: true
+        ))
+
+        let service = AgentQuotaService(stateDirectory: state, home: root)
+        // Old scrollback banner observed right now must not overwrite fresh structured statusLine data.
+        await service.observeClaudeScreen(lines: ["You've used 90% of your 5-hour limit · resets 12:40am"], now: now)
+        let snapshot = await service.snapshot(now: now)
+        let claude = try #require(snapshot.agents.first { $0.agent == "claude" })
+        #expect(claude.source == "statusline")
+        #expect(claude.windows.first?.remainingPercent == 49)
+    }
+
+    @Test func transientCodexAppServerFailureRetainsRecentLiveQuotaOverExpiredTranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dayDir = root.appendingPathComponent(".codex/sessions/2026/12/09", isDirectory: true)
+        try FileManager.default.createDirectory(at: dayDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1_796_830_000)
+        let expiredReset = Int(now.addingTimeInterval(-3600).timeIntervalSince1970)
+        let activeReset = Int(now.addingTimeInterval(4 * 3600).timeIntervalSince1970)
+
+        // Old transcript on disk has an already-expired reset timestamp (would otherwise flip to 100%).
+        let oldLine = """
+        {"timestamp":"2026-12-09T10:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":20.0,"window_minutes":300,"resets_at":\(expiredReset)},"plan_type":"pro"}}}
+        """ + "\n"
+        try Data(oldLine.utf8).write(to: dayDir.appendingPathComponent("rollout-old.jsonl"))
+
+        actor Counter {
+            var calls = 0
+            func next() -> Int { calls += 1; return calls }
+        }
+        let counter = Counter()
+        let rpcResponse = """
+        {"id":2,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":78,"windowDurationMins":300,"resetsAt":\(activeReset)},"planType":"pro"}}}}
+        """
+        let reader = CodexAppServerQuotaReader(query: {
+            let n = await counter.next()
+            return n == 1 ? Data(rpcResponse.utf8) : nil
+        })
+
+        let service = AgentQuotaService(stateDirectory: root, home: root, codexAppServer: reader, codexCacheTTL: 1, codexLiveTTL: 1)
+        let first = await service.snapshot(now: now)
+        #expect(first.agents.first { $0.agent == "codex" }?.windows.first?.remainingPercent == 22)
+
+        // Second call after TTL expires: app-server transiently returns nil -> retains 22%, does NOT jump to 100%.
+        let second = await service.snapshot(now: now.addingTimeInterval(5))
+        #expect(second.agents.first { $0.agent == "codex" }?.windows.first?.remainingPercent == 22)
+    }
+
+    @Test func claudeResetCardFromUsageCacheOverridesPreResetSpoolEvenWithIdleRedraws() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t0 = Date(timeIntervalSince1970: 1_796_960_000)
+        let reset5h = t0.addingTimeInterval(3 * 3600)
+        let reset7d = t0.addingTimeInterval(3 * 86_400)
+
+        let spool = QuotaSpool(directory: state.appendingPathComponent("quota", isDirectory: true))
+        let preResetEntry = AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0,
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300,
+                                 remainingPercent: 77, usedPercent: 23, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080,
+                                 remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        )
+        try spool.mergeWrite(preResetEntry, sessionTag: "sess-a", now: t0)
+
+        // Idle Session A redraws identical numbers 200s later -> must not bump windowChangedAt.
+        let redrawEntry = AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(200),
+            windows: preResetEntry.windows,
+            statuslineInstalled: true
+        )
+        try spool.mergeWrite(redrawEntry, sessionTag: "sess-a", now: t0.addingTimeInterval(200))
+
+        // User used a reset card and ran `/usage` at t0 + 100s -> `~/.claude.json` records 7d = 4% with same resetsAt.
+        let fetchedMs = Int64((t0.timeIntervalSince1970 + 100) * 1000)
+        let iso = ISO8601DateFormatter()
+        let config = root.appendingPathComponent(".claude.json")
+        let claudeJSON = """
+        {
+          "oauthAccount": { "organizationRateLimitTier": "default_claude_max_20x" },
+          "cachedUsageUtilization": {
+            "fetchedAtMs": \(fetchedMs),
+            "utilization": {
+              "limits": [
+                { "kind": "session", "group": "session", "percent": 23, "resets_at": "\(iso.string(from: reset5h))" },
+                { "kind": "weekly_all", "group": "weekly", "percent": 4, "resets_at": "\(iso.string(from: reset7d))" }
+              ]
+            }
+          }
+        }
+        """
+        try Data(claudeJSON.utf8).write(to: config)
+
+        let service = AgentQuotaService(stateDirectory: state, home: root, claudeConfigFile: config)
+        let snapshot = await service.snapshot(now: t0.addingTimeInterval(205))
+        let claude = try #require(snapshot.agents.first { $0.agent == "claude" })
+        let sevenDay = try #require(claude.windows.first { $0.id == "claude:seven_day" })
+        #expect(sevenDay.usedPercent == 4)
+        #expect(sevenDay.remainingPercent == 96)
+    }
+
+    @Test func claudeResetCardFromLiveSessionUpdatesSpoolAndBlocksPreResetIdleTabsAndStaleCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let state = root.appendingPathComponent("state", isDirectory: true)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t0 = Date(timeIntervalSince1970: 1_796_960_000)
+        let reset5h = t0.addingTimeInterval(3 * 3600)
+        let reset7d = t0.addingTimeInterval(3 * 86_400)
+        let spool = QuotaSpool(directory: state.appendingPathComponent("quota", isDirectory: true))
+
+        // 1. Active Session A records 5h=23%, 7d=85%.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0,
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 77, usedPercent: 23, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-a", now: t0)
+
+        // 2. Idle Session B (stale 5h=15%, 7d=85%) ticks -> 5h stays 23%.
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(2),
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 85, usedPercent: 15, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-b", now: t0.addingTimeInterval(2))
+        #expect(spool.read(agent: "claude")?.windows.first { $0.id == "claude:five_hour" }?.usedPercent == 23)
+
+        // 3. Reset card applied! Session A itself now reports 7d=4% with the SAME resetsAt -> accepted immediately!
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(10),
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 77, usedPercent: 23, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 96, usedPercent: 4, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-a", now: t0.addingTimeInterval(10))
+        #expect(spool.read(agent: "claude")?.windows.first { $0.id == "claude:seven_day" }?.usedPercent == 4)
+
+        // 4. Seen idle Session B redraws pre-reset (5h=15%, 7d=85%) -> ignored, 7d stays 4%!
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(12),
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 85, usedPercent: 15, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-b", now: t0.addingTimeInterval(12))
+        #expect(spool.read(agent: "claude")?.windows.first { $0.id == "claude:seven_day" }?.usedPercent == 4)
+
+        // 5. Never-before-seen pre-reset idle Session D ticks (5h=15%, 7d=85%) -> blocked because 5h is behind 23%!
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(14),
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 85, usedPercent: 15, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-d", now: t0.addingTimeInterval(14))
+        #expect(spool.read(agent: "claude")?.windows.first { $0.id == "claude:seven_day" }?.usedPercent == 4)
+
+        // 6. Older pre-reset `~/.claude.json` (fetched BEFORE t0) must not resurrect 85% over verified reset!
+        let staleFetchedMs = Int64((t0.timeIntervalSince1970 - 60) * 1000)
+        let iso = ISO8601DateFormatter()
+        let config = root.appendingPathComponent(".claude.json")
+        let staleCacheJSON = """
+        {
+          "oauthAccount": { "organizationRateLimitTier": "default_claude_max_20x" },
+          "cachedUsageUtilization": {
+            "fetchedAtMs": \(staleFetchedMs),
+            "utilization": {
+              "limits": [
+                { "kind": "session", "group": "session", "percent": 20, "resets_at": "\(iso.string(from: reset5h))" },
+                { "kind": "weekly_all", "group": "weekly", "percent": 85, "resets_at": "\(iso.string(from: reset7d))" }
+              ]
+            }
+          }
+        }
+        """
+        try Data(staleCacheJSON.utf8).write(to: config)
+
+        let service = AgentQuotaService(stateDirectory: state, home: root, claudeConfigFile: config)
+        let snapshot = await service.snapshot(now: t0.addingTimeInterval(20))
+        let sevenDay = try #require(snapshot.agents.first { $0.agent == "claude" }?.windows.first { $0.id == "claude:seven_day" })
+        #expect(sevenDay.usedPercent == 4)
+        #expect(sevenDay.remainingPercent == 96)
+    }
+
+    @Test func claudeResetCardFromNewSessionWithAdvancingPeerWindowAcceptedImmediately() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let t0 = Date(timeIntervalSince1970: 1_796_960_000)
+        let reset5h = t0.addingTimeInterval(3 * 3600)
+        let reset7d = t0.addingTimeInterval(3 * 86_400)
+        let spool = QuotaSpool(directory: root.appendingPathComponent("quota", isDirectory: true))
+
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0,
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 80, usedPercent: 20, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 15, usedPercent: 85, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-a", now: t0)
+
+        // Brand-new Session C starts after reset card: 5h strictly advanced (20% -> 23%) while 7d dropped (85% -> 4%).
+        try spool.mergeWrite(AgentQuotaEntry(
+            agent: "claude",
+            planTier: "Max 20x",
+            source: "statusline",
+            updatedAt: t0.addingTimeInterval(30),
+            windows: [
+                AgentQuotaWindow(id: "claude:five_hour", label: "5h", scope: "five_hour", windowMinutes: 300, remainingPercent: 77, usedPercent: 23, resetsAt: reset5h),
+                AgentQuotaWindow(id: "claude:seven_day", label: "7d", scope: "weekly", windowMinutes: 10_080, remainingPercent: 96, usedPercent: 4, resetsAt: reset7d)
+            ],
+            statuslineInstalled: true
+        ), sessionTag: "sess-c", now: t0.addingTimeInterval(30))
+
+        let merged = try #require(spool.read(agent: "claude"))
+        #expect(merged.windows.first { $0.id == "claude:five_hour" }?.usedPercent == 23)
+        #expect(merged.windows.first { $0.id == "claude:seven_day" }?.usedPercent == 4)
+        #expect(merged.windows.first { $0.id == "claude:seven_day" }?.remainingPercent == 96)
+    }
 }

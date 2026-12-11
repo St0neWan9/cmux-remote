@@ -57,6 +57,10 @@ public struct BridgeRouter: Sendable {
               (try? await authority.require(clientID, capability: .conversationRead, workspace: current.workspace)) != nil else { return nil }
         return current.stamp
     }
+    func subscriptionInterval(uri: String) async -> Duration {
+        guard let resource = LinkSubscriptionResource(uri: uri) else { return .seconds(2) }
+        return await service.subscriptionInterval(resource)
+    }
     func respondResource(method: String, uri: String, authorization: String?, body: Data, subscriptionClientID: String? = nil) async -> HTTPResourceResponse {
         do {
             guard body.count <= 1_048_576 else { throw BridgeError("too_large", "The request is too large.", status: 413) }
@@ -218,8 +222,7 @@ public struct BridgeRouter: Sendable {
             } else if method == "GET", path.count == 5, path[0...1] == ["v1", "sessions"], path[3] == "tasks" {
                 let id = path[2], taskID = path[4]
                 if let client {
-                    let sessions = try await service.sessions()
-                    guard let session = sessions.first(where: { $0.id == id }), let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's workspaces.", status: 403) }
+                    guard let session = try await service.sessionForRead(id: id), let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's workspaces.", status: 403) }
                     try await require(client, .conversationRead, workspace: workspace)
                 }
                 data = try encode(await service.backgroundTask(id: id, taskID: taskID, offset: query["offset"].flatMap(Int.init) ?? 0,
@@ -231,8 +234,13 @@ public struct BridgeRouter: Sendable {
                 if method == "POST" {
                     try await require(client, capability)
                 } else if let client {
-                    let sessions = try await service.sessions()
-                    guard let session = sessions.first(where: { $0.id == id }), let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's approved workspaces.", status: 403) }
+                    let session: SessionDescriptor?
+                    if capability == .conversationRead {
+                        session = try await service.sessionForRead(id: id)
+                    } else {
+                        session = try await service.sessions().first(where: { $0.id == id })
+                    }
+                    guard let session, let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's approved workspaces.", status: 403) }
                     try await require(client, capability, workspace: workspace)
                 }
                 switch (method, path[3]) {
@@ -271,12 +279,12 @@ public struct BridgeRouter: Sendable {
                 default: throw BridgeError("not_found", "This resource is not available.", status: 404)
                 }
             } else if method == "GET", path.count == 4, path[0...1] == ["v1", "sessions"], path[3] == "archive" {
-                // The complete archive authorizes exactly like history: the id is resolved against a
-                // fresh discovery, then the session's workspace must carry conversationRead.
+                // The complete archive authorizes exactly like history: the id is resolved via the
+                // fresh read cache (or a fresh discovery on miss/expiry), then the session's workspace
+                // must carry conversationRead.
                 let id = path[2]
                 if let client {
-                    let sessions = try await service.sessions()
-                    guard let session = sessions.first(where: { $0.id == id }), let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's approved workspaces.", status: 403) }
+                    guard let session = try await service.sessionForRead(id: id), let workspace = session.workspaceID else { throw BridgeError("scope_denied", "This session is outside this device's approved workspaces.", status: 403) }
                     try await require(client, .conversationRead, workspace: workspace)
                 }
                 data = try encode(await service.archive(id: id, tail: query["tail"].flatMap(Int.init), cursor: query["cursor"],

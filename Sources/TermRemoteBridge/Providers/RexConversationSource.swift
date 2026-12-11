@@ -18,6 +18,7 @@ public actor RexConversationSource {
     private let hookSpool: RexHookSpool?
     private let attachments: TuiAttachmentStore?
     private let submitDelay: Duration
+    private let decisionKeyPause: Duration
     /// Whether shell-only Rex blocks join the session list. Off until the phone
     /// has a way to present a terminal without a conversation.
     private let showsUnboundTerminals: Bool
@@ -25,6 +26,7 @@ public actor RexConversationSource {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var terminalByConversation: [String: String] = [:]
+    private var pendingDecisions: [String: RexPendingDecision] = [:]
     /// Cached last-message timestamps keyed by transcript path, re-read only when file size grows.
     private var activityCache: [String: (size: Int, lastMessage: Date?)] = [:]
     private let maximumEntries = 200
@@ -32,7 +34,8 @@ public actor RexConversationSource {
     public init(provider: RexProvider, home: URL, transcriptRoots: [URL], reader: TranscriptReader,
                 hookSpool: RexHookSpool? = nil, showsUnboundTerminals: Bool = false,
                 antigravityRoot: URL? = nil, antigravityRegistry: AntigravityProcessRegistry? = nil,
-                attachments: TuiAttachmentStore? = nil, submitDelay: Duration = .milliseconds(100)) {
+                attachments: TuiAttachmentStore? = nil, submitDelay: Duration = .milliseconds(100),
+                decisionKeyPause: Duration = .milliseconds(250)) {
         self.provider = provider
         self.registry = ClaudeProcessRegistry(home: home)
         self.antigravity = antigravityRegistry ?? AntigravityProcessRegistry(home: home, root: antigravityRoot)
@@ -41,12 +44,18 @@ public actor RexConversationSource {
         self.hookSpool = hookSpool
         self.attachments = attachments
         self.submitDelay = submitDelay
+        self.decisionKeyPause = decisionKeyPause
         self.modelCatalog = ModelChoiceCatalog(home: home)
         self.showsUnboundTerminals = showsUnboundTerminals
     }
 
     public func conversations() async throws -> [Entry] {
-        let targets = try await provider.conversationTargets(registry: registry, antigravity: antigravity, roots: roots)
+        let scan = try await provider.scanWorkspaces()
+        return await conversations(using: scan)
+    }
+
+    private func conversations(using scan: RexProvider.WorkspaceScan) async -> [Entry] {
+        let targets = await provider.conversationTargets(in: scan, registry: registry, antigravity: antigravity, roots: roots)
         var fresh = Set<String>()
         var result: [Entry] = []
         for target in targets {
@@ -71,7 +80,7 @@ public actor RexConversationSource {
                 guard !fresh.contains(record.sessionID), transcriptAllowed(record.transcript) else { continue }
                 let hasTranscript = FileManager.default.fileExists(atPath: record.transcript)
                 guard (hasTranscript || record.agent == "antigravity"),
-                      let terminal = await provider.terminal(forBlock: record.rexBlock),
+                      let terminal = scan.terminalByBlock[record.rexBlock],
                       terminal.state != "exited", Self.matchesProcess(terminal.processName, agent: record.agent) else { continue }
                 let pane = terminal.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 var resolved: String? = (pane.isEmpty || ["shell", "terminal"].contains(pane.lowercased())) ? nil : pane
@@ -116,12 +125,12 @@ public actor RexConversationSource {
     /// Proved conversations plus every other Rex terminal block. A terminal
     /// row is listed only for clients that asked for terminalView.
     public func rows() async throws -> [Entry] {
-        var result = try await conversations()
+        let scan = try await provider.scanWorkspaces()
+        var result = await conversations(using: scan)
         guard showsUnboundTerminals else { return result }
         var bound = Set(result.compactMap { $0.descriptor.state != "ended" ? $0.descriptor.surfaceID : nil })
-        let spaces = try await provider.spaces()
-        for space in spaces {
-            guard let terminals = try? await provider.terminals(spaceID: space.id) else { continue }
+        for space in scan.spaces {
+            guard let terminals = scan.terminalsBySpace[space.id] else { continue }
             for terminal in terminals where !bound.contains(terminal.id) {
                 bound.insert(terminal.id)
                 let id = "rex-terminal:" + terminal.id
@@ -140,14 +149,15 @@ public actor RexConversationSource {
         return result
     }
 
-    public func entry(_ id: String) async throws -> Entry {
+    public func entry(_ id: String, discovered: Bool = false) async throws -> Entry {
+        if discovered, let cached = entries[id] { return cached }
         _ = try await rows()
         guard let entry = entries[id] else { throw BridgeError("session_not_found", "This Rex conversation is no longer available.", status: 404) }
         return entry
     }
 
-    public func history(_ id: String, beforeSeq: Int?, limit: Int) async throws -> ConversationSnapshot {
-        let entry = try await entry(id)
+    public func history(_ id: String, beforeSeq: Int?, limit: Int, discovered: Bool = false) async throws -> ConversationSnapshot {
+        let entry = try await entry(id, discovered: discovered)
         if entry.descriptor.kind == "terminal" {
             return ConversationSnapshot(messages: [], hasMore: false,
                                         generation: "terminal:" + (entry.descriptor.surfaceID ?? id), clipped: false)
@@ -158,8 +168,8 @@ public actor RexConversationSource {
                                         reportsBackgroundTasks: entry.descriptor.writable)
     }
 
-    public func archive(_ id: String, tail: Int?, cursor: String?, limit: Int) async throws -> ConversationArchivePage {
-        let entry = try await entry(id)
+    public func archive(_ id: String, tail: Int?, cursor: String?, limit: Int, discovered: Bool = false) async throws -> ConversationArchivePage {
+        let entry = try await entry(id, discovered: discovered)
         guard entry.descriptor.kind != "terminal" else { throw BridgeError("unsupported", "A Rex terminal has no conversation archive.", status: 422) }
         if entry.descriptor.writable && entry.descriptor.agent == "antigravity",
            !FileManager.default.fileExists(atPath: entry.transcript) {
@@ -173,15 +183,15 @@ public actor RexConversationSource {
     }
 
     public func toolText(_ id: String, messageID: String, generation: String, field: String,
-                         offset: Int, contentID: String?, limit: Int) async throws -> ToolTextPage {
-        let entry = try await entry(id)
+                         offset: Int, contentID: String?, limit: Int, discovered: Bool = false) async throws -> ToolTextPage {
+        let entry = try await entry(id, discovered: discovered)
         guard entry.descriptor.kind != "terminal" else { throw BridgeError("unsupported", "A Rex terminal has no tool record.", status: 422) }
         return try await reader.toolText(path: entry.transcript, agent: entry.descriptor.agent, messageID: messageID,
                                          generation: generation, field: field, offset: offset, contentID: contentID, limit: limit)
     }
 
-    func imageRecord(_ id: String, referenceID: String, generation: String) async throws -> (transcript: String, cwd: String?, record: TranscriptImageRecord) {
-        let entry = try await entry(id)
+    func imageRecord(_ id: String, referenceID: String, generation: String, discovered: Bool = false) async throws -> (transcript: String, cwd: String?, record: TranscriptImageRecord) {
+        let entry = try await entry(id, discovered: discovered)
         guard entry.descriptor.kind != "terminal" else { throw BridgeError("unsupported", "A Rex terminal has no recorded image.", status: 422) }
         let record = try await reader.image(path: entry.transcript, agent: entry.descriptor.agent,
                                             referenceID: referenceID, generation: generation)
@@ -208,39 +218,131 @@ public actor RexConversationSource {
         }
     }
 
-    public func preview(_ id: String) async throws -> PreviewSnapshot {
-        try await previewWithScreen(id).snapshot
+    public func preview(_ id: String, discovered: Bool = false) async throws -> PreviewSnapshot {
+        try await previewWithScreen(id, discovered: discovered).snapshot
     }
 
-    /// Reads the live preview alongside raw screen rows so the Bridge can observe Antigravity
-    /// queued prompts and Claude's passive quota banners without a second terminal round trip.
-    public func previewWithScreen(_ id: String) async throws -> (snapshot: PreviewSnapshot, antigravityRows: [String]?, claudeRows: [String]?) {
-        let entry = try await entry(id)
-        guard entry.descriptor.state != "ended", let terminal = entry.descriptor.surfaceID else {
-            return (PreviewSnapshot(text: nil, available: false), nil, nil)
+    /// Reads the live preview alongside raw screen rows in 1 text-only RPC so the Bridge can observe
+    /// live prose/tool activity, Antigravity queued prompts, and Claude's passive quota banners quickly.
+    public func previewWithScreen(_ id: String, discovered: Bool = false) async throws -> (snapshot: PreviewSnapshot, antigravityRows: [String]?, claudeRows: [String]?, isActiveTurn: Bool) {
+        var current = try await entry(id, discovered: discovered)
+        guard current.descriptor.state != "ended", let terminal = current.descriptor.surfaceID else {
+            return (PreviewSnapshot(text: nil, available: false), nil, nil, false)
         }
-        let snapshot = try await provider.snapshot(terminalID: terminal)
-        let rows = snapshot.text.components(separatedBy: .newlines)
-        if entry.descriptor.kind == "terminal" {
-            return (PreviewSnapshot(text: snapshot.text, available: true), nil, nil)
+        let screenText: String
+        do {
+            screenText = try await provider.textSnapshot(terminalID: terminal)
+        } catch let failure as BridgeError where discovered && failure.code == "terminal_not_found" {
+            // Cached terminal binding went stale (block closed or recreated); refresh once.
+            current = try await entry(id, discovered: false)
+            guard current.descriptor.state != "ended", let refreshedTerminal = current.descriptor.surfaceID else {
+                return (PreviewSnapshot(text: nil, available: false), nil, nil, false)
+            }
+            screenText = try await provider.textSnapshot(terminalID: refreshedTerminal)
         }
-        let isAntigravity = entry.descriptor.agent == "antigravity"
-        let isClaude = entry.descriptor.agent == "claude"
-        let text = isAntigravity
-            ? AntigravityProseScreenExtractor().extract(lines: rows)
-            : AgentChatProseScreenExtractor().extract(lines: rows, agentKind: ChatAgentKind(source: entry.descriptor.agent))
-        return (PreviewSnapshot(text: text, available: true, compacting: TuiCompactionScreen.isCompacting(rows: rows)),
+        let rows = screenText.components(separatedBy: .newlines)
+        if current.descriptor.kind == "terminal" {
+            return (PreviewSnapshot(text: screenText, available: true), nil, nil, false)
+        }
+        let isAntigravity = current.descriptor.agent == "antigravity"
+        let isClaude = current.descriptor.agent == "claude"
+        let extracted = LiveTerminalPreviewExtractor().extract(lines: rows, agent: current.descriptor.agent)
+        let compacting = TuiCompactionScreen.isCompacting(rows: rows)
+        return (PreviewSnapshot(text: extracted.text, available: true, compacting: compacting),
                 isAntigravity ? rows : nil,
-                isClaude ? rows : nil)
+                isClaude ? rows : nil,
+                extracted.isActiveTurn || compacting)
     }
 
     /// Reads the current terminal screen lines for a live Rex conversation, or nil when ended.
-    public func screenRows(_ id: String) async throws -> [String]? {
-        let entry = try await entry(id)
+    public func screenRows(_ id: String, discovered: Bool = false) async throws -> [String]? {
+        let entry = try await entry(id, discovered: discovered)
         guard entry.descriptor.state != "ended", entry.descriptor.kind != "terminal",
               let terminal = entry.descriptor.surfaceID else { return nil }
-        let snapshot = try await provider.snapshot(terminalID: terminal)
-        return snapshot.text.components(separatedBy: .newlines)
+        let screenText = try await provider.textSnapshot(terminalID: terminal)
+        return screenText.components(separatedBy: .newlines)
+    }
+
+    /// Scans live Rex Claude/Codex terminals for interactive questions or permission dialogs so
+    /// mobile conversation cards and the Feed can answer them safely.
+    public func feedItems(discovered: Bool = false) async -> [JSONValue] {
+        if !discovered || entries.isEmpty {
+            _ = try? await rows()
+        }
+        var next: [String: RexPendingDecision] = [:]
+        var inspected = 0
+        for id in order {
+            guard inspected < 32, let entry = entries[id],
+                  entry.descriptor.writable, entry.descriptor.kind != "terminal",
+                  ["claude", "codex"].contains(entry.descriptor.agent),
+                  let terminal = entry.descriptor.surfaceID else { continue }
+            inspected += 1
+            guard let screenText = try? await provider.textSnapshot(terminalID: terminal, maxBytes: 32_768),
+                  let decision = RexPendingDecision.detect(entry: entry, screenText: screenText) else { continue }
+            next[decision.id] = decision
+        }
+        pendingDecisions = next
+        return next.values.sorted { $0.id < $1.id }.map(\.payload)
+    }
+
+    /// Re-verifies the exact live Rex Agent and untouched dialog screen, then sends only the fixed
+    /// menu keys corresponding to the user's chosen option (never untrusted text).
+    public func replyDecision(
+        requestID: String,
+        kind: String,
+        mode: String?,
+        selections: [String]?,
+        authorize: @Sendable () async throws -> Void
+    ) async throws {
+        guard let original = pendingDecisions[requestID], original.kind.rawValue == kind else {
+            throw BridgeError("request_expired", "This Rex request is no longer waiting for a decision.", status: 409)
+        }
+        let keys: [String]
+        switch original.kind {
+        case .permissionRequest:
+            guard let mode, ["once", "deny"].contains(mode) else {
+                throw BridgeError("invalid_input", "Choose an available permission decision.")
+            }
+            keys = mode == "once" ? original.allowKeys : ["escape"]
+        case .question where original.ask != nil:
+            guard let selections, let mapped = original.ask?.keys(for: selections) else {
+                throw BridgeError("invalid_input", "Answer every question with one of its own options.")
+            }
+            keys = mapped
+        case .question:
+            guard let selections, selections.count == 1 else {
+                throw BridgeError("invalid_input", "Choose one of the prompt's own options.")
+            }
+            let chosen = selections[0]
+            let label = original.choices.first { $0.key == chosen }?.label ?? chosen
+            guard let choice = original.choices.first(where: { $0.label == label }) else {
+                throw BridgeError("invalid_input", "Choose one of the prompt's own options.")
+            }
+            keys = [choice.key]
+        }
+        let keyBytes = keys.compactMap(RexPendingDecision.terminalBytes(for:))
+        guard !keyBytes.isEmpty, keyBytes.count == keys.count else {
+            throw BridgeError("invalid_input", "Unsupported dialog key sequence.")
+        }
+
+        let terminalID = try await requireLive(original.sessionID)
+        guard let currentEntry = entries[original.sessionID] else {
+            throw BridgeError("request_expired", "This Rex conversation is no longer available.", status: 409)
+        }
+        let screenText = try await provider.textSnapshot(terminalID: terminalID, maxBytes: 32_768)
+        guard let fresh = RexPendingDecision.detect(entry: currentEntry, screenText: screenText),
+              fresh.id == original.id, fresh.kind == original.kind else {
+            pendingDecisions[requestID] = nil
+            throw BridgeError("request_expired", "The screen changed before the decision.", status: 409)
+        }
+        try await authorize()
+        for (index, bytes) in keyBytes.enumerated() {
+            if index > 0, decisionKeyPause > .zero {
+                try await Task.sleep(for: decisionKeyPause)
+            }
+            try await provider.write(terminalID: terminalID, data: bytes)
+        }
+        pendingDecisions[requestID] = nil
     }
 
     public func sendText(_ id: String, text: String, attachments images: [JSONValue] = [],
@@ -308,8 +410,8 @@ public actor RexConversationSource {
         try await provider.write(terminalID: terminal, data: hard ? "\u{3}" : "\u{1b}")
     }
 
-    public func models(_ id: String) async throws -> ModelChoiceList {
-        let described = try await entry(id).descriptor
+    public func models(_ id: String, discovered: Bool = false) async throws -> ModelChoiceList {
+        let described = try await entry(id, discovered: discovered).descriptor
         guard described.kind != "terminal" else {
             throw BridgeError("unsupported", "A Rex terminal has no model list.", status: 422)
         }

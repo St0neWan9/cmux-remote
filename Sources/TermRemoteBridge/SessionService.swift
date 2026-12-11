@@ -31,6 +31,15 @@ public actor SessionService {
     private let modelCatalog: ModelChoiceCatalog
     /// The session read in progress, shared by callers that arrive while it runs.
     private var sessionsRead: Task<[SessionDescriptor], any Error>?
+    /// When `readSessions()` last completed, so rapid read-only checks can reuse the fresh discovery.
+    private var lastDiscoveryAt: ContinuousClock.Instant?
+    private let readDiscoveryRefreshAge: Duration
+    /// Sessions whose terminal screen recently showed an active turn (spinner / live output),
+    /// keeping their subscription cadence fast even before registry state updates.
+    private var recentPreviewActivity: [String: ContinuousClock.Instant] = [:]
+    /// When queued prompts were last observed from the live screen, avoiding redundant screen RPCs
+    /// when `/archive` and `/preview` arrive together.
+    private var lastQueuedScreenObservedAt: [String: ContinuousClock.Instant] = [:]
     private let taskLocator: BackgroundTaskLocator
     private let modelSwitch = CodexModelSwitch()
     private let claudeConfirmation = ClaudeModelConfirmation()
@@ -40,12 +49,14 @@ public actor SessionService {
 
     public init(cmux: any CmuxControlling, home: URL, transcriptRoots: [URL], mutations: MutationLedger? = nil, journal: MutationJournal? = nil, aliases: SessionAliasStore? = nil,
                 taskLocator: BackgroundTaskLocator = BackgroundTaskLocator(), reader: TranscriptReader = TranscriptReader(),
-                queuedPrompts: QueuedPromptRegistry = QueuedPromptRegistry()) {
+                queuedPrompts: QueuedPromptRegistry = QueuedPromptRegistry(),
+                readDiscoveryRefreshAge: Duration = .seconds(3)) {
         self.cmux = cmux; self.transcriptRoots = transcriptRoots.map { $0.resolvingSymlinksInPath().standardizedFileURL }
         self.files = ProjectFilePolicy(home: home); self.modelCatalog = ModelChoiceCatalog(home: home); self.mutations = mutations ?? MutationLedger(); self.journal = journal; self.aliases = aliases
         self.taskLocator = taskLocator
         self.reader = reader
         self.queuedPrompts = queuedPrompts
+        self.readDiscoveryRefreshAge = readDiscoveryRefreshAge
     }
 
     /// Attaches the proved Rex conversation source after the provider registry is
@@ -65,6 +76,18 @@ public actor SessionService {
         let listed = try await reader.history(path: path, agent: record.descriptor.agent, beforeSeq: nil, limit: 1,
                                               allowsUncreatedTranscript: record.descriptor.writable, reportsBackgroundTasks: record.descriptor.writable)
         let running = listed.backgroundTasks?.first { $0.id == taskID }
+        if taskID == BackgroundTaskTracker.claudeGoalTaskID {
+            guard let goal = BackgroundTaskTracker.latestClaudeGoalText(inTranscript: path) else {
+                throw BridgeError("task_unavailable", "No active goal was recorded for this conversation.", status: 404)
+            }
+            let page = Self.textPage(goal.condition + "\n", offset: offset, limit: limit)
+            let content = BackgroundTaskContent(taskID: taskID, tool: "Goal", summary: running?.summary ?? goal.condition,
+                                                kind: .output, running: running != nil && goal.active,
+                                                command: "/goal", text: page.text, offset: offset,
+                                                nextOffset: page.next, totalBytes: page.total)
+            try await recheck(record, capability: .conversationRead, access: access)
+            return content
+        }
         guard let location = taskLocator.locate(transcript: path, taskID: taskID) else {
             throw BridgeError("task_unavailable", "This task's own record is no longer on this Mac.", status: 404)
         }
@@ -194,9 +217,25 @@ public actor SessionService {
     public func workspaces() async throws -> JSONValue { try await cmux.request("workspace.list", params: [:]) }
     public func feed() async throws -> JSONValue {
         let result = try await cmux.request("feed.list", params: [:])
-        let items = result["items"].array ?? []
-        let descriptors = items.contains(where: { $0["workstream_id"].string != nil }) ? try await sessions() : []
+        let cmuxItems = result["items"].array ?? []
+        let rexItems = await rex?.feedItems(discovered: !records.isEmpty) ?? []
+        let items = cmuxItems + rexItems
         let binding = FeedWorkspaceBinding()
+        let descriptors: [SessionDescriptor]
+        if items.contains(where: { $0["workstream_id"].string != nil }) {
+            let needsDiscovery: Bool
+            if let lastDiscoveryAt, ContinuousClock.now - lastDiscoveryAt < .seconds(15) {
+                needsDiscovery = items.contains { item in
+                    guard let bound = binding.session(for: item) else { return false }
+                    return records[bound.id] == nil
+                }
+            } else {
+                needsDiscovery = true
+            }
+            descriptors = needsDiscovery ? try await sessions() : records.values.map(\.descriptor)
+        } else {
+            descriptors = []
+        }
         return .object(["items": .array(items.compactMap { item in
             guard var fields = item.object else { return nil }
             if let workspace = binding.workspace(for: item, sessions: descriptors) { fields["workspace_id"] = .string(workspace) }
@@ -257,6 +296,35 @@ public actor SessionService {
     /// daemon answers them one after another, so a page waited for several reads in a row. Callers that arrive
     /// while a read is under way now share it rather than queue another behind it; that read started at most one
     /// read's duration earlier, and each caller still re-checks the record's binding before acting on it.
+    /// Resolves one session's descriptor for a read-only resource check without blocking
+    /// behind a slow multi-backend discovery scan when this session is already known.
+    ///
+    /// - Fresh (`< refreshAge`): returns immediately.
+    /// - Known but stale (`refreshAge..<maxStaleAge`): returns the known binding immediately
+    ///   and refreshes discovery in the background so returning to a conversation after being
+    ///   away is instant while keeping bindings and states up to date.
+    /// - Unknown, invalidated, or expired (`>= maxStaleAge`): awaits a fresh discovery.
+    ///
+    /// Device authorization and revocation are still verified live by `ConnectionAuthority`
+    /// on every request; mutations always perform a fresh discovery and live binding check.
+    public func sessionForRead(id: String, refreshAge: Duration? = nil, maxStaleAge: Duration = .seconds(900)) async throws -> SessionDescriptor? {
+        let effectiveRefreshAge = refreshAge ?? readDiscoveryRefreshAge
+        if let lastDiscoveryAt, let record = records[id] {
+            let age = ContinuousClock.now - lastDiscoveryAt
+            if age < effectiveRefreshAge {
+                return record.descriptor
+            }
+            if age < maxStaleAge {
+                if sessionsRead == nil {
+                    Task { [self] in _ = try? await self.sessions() }
+                }
+                return record.descriptor
+            }
+        }
+        let all = try await sessions()
+        return all.first(where: { $0.id == id })
+    }
+
     public func sessions() async throws -> [SessionDescriptor] {
         if let sessionsRead { return try await sessionsRead.value }
         let read = Task { try await self.readSessions() }
@@ -265,6 +333,9 @@ public actor SessionService {
         return try await read.value
     }
     private func readSessions() async throws -> [SessionDescriptor] {
+        // Overlap Rex discovery with cmux discovery so Rex never adds sequentially onto cmux's latency.
+        let rexSource = rex
+        async let rexProved: [RexConversationSource.Entry]? = rexSource == nil ? nil : (try? await rexSource!.rows())
         let vault = try await cmux.request("vault.sessions", params: ["limit": .number(200)])
         let dump = try? await cmux.request("chat.sessions.dump", params: [:])
         let tabTitles = await surfaceTitles()
@@ -310,7 +381,7 @@ public actor SessionService {
             opened[id] = (facts.lastMessage, facts.clearedFrom)
         }
         await reconcileResumedSessions(&discovered)
-        if let rex, let proved = try? await rex.rows() {
+        if let proved = await rexProved {
             for entry in proved where discovered[entry.descriptor.id] == nil {
                 // A cmux binding for the same Agent session wins; a Rex one is
                 // listed only while its process/registry proof exists.
@@ -348,6 +419,7 @@ public actor SessionService {
             // the conversation the clear started, so this one is over and takes no input.
             if records[id]?.revived == true { records[id]?.descriptor.state = "ended" }
         }
+        lastDiscoveryAt = .now
         return records.values.map(\.descriptor).sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
     /// Whether a desktop row the daemon keeps after an exit can still be reopened.
@@ -378,9 +450,15 @@ public actor SessionService {
         return TranscriptWorkingDirectory().read(path: path, size: size)
     }
     public func acceptEvent(_ frame: JSONValue) {
-        if let boot = frame["boot_id"].string, eventBoot != nil && eventBoot != boot { liveBindings.removeAll(); records.removeAll() }
+        if let boot = frame["boot_id"].string, eventBoot != nil && eventBoot != boot {
+            liveBindings.removeAll(); records.removeAll(); lastDiscoveryAt = nil
+            recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+        }
         eventBoot = frame["boot_id"].string ?? eventBoot
-        if frame["type"].string == "ack", frame["resume"]["gap"].bool == true { liveBindings.removeAll(); records.removeAll() }
+        if frame["type"].string == "ack", frame["resume"]["gap"].bool == true {
+            liveBindings.removeAll(); records.removeAll(); lastDiscoveryAt = nil
+            recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+        }
         if let seq = frame["seq"].int { eventSequence = seq }
         guard frame["type"].string == "event", frame["category"].string == "agent",
               let id = frame["payload"]["session_id"].string,
@@ -397,6 +475,30 @@ public actor SessionService {
     /// A disconnected/gapped stream cannot keep hook-derived targets writable.
     public func invalidateEventBindings() {
         liveBindings.removeAll(); records.removeAll(); eventSequence = nil; eventBoot = nil
+        lastDiscoveryAt = nil; recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+    }
+
+    /// Adaptive observation cadence for link subscriptions: active conversations poll rapidly
+    /// using cheap `stat()` / text-only screen reads, while idle or ended resources stay light.
+    func subscriptionInterval(_ resource: LinkSubscriptionResource) -> Duration {
+        let sessionID: String
+        let isPreview: Bool
+        switch resource {
+        case .sessionHistory(let id), .sessionTask(let id, _):
+            sessionID = id; isPreview = false
+        case .sessionPreview(let id):
+            sessionID = id; isPreview = true
+        case .sessionList, .feed:
+            return .seconds(2)
+        }
+        let now = ContinuousClock.now
+        if let activeAt = recentPreviewActivity[sessionID], now - activeAt < .seconds(10) {
+            return .milliseconds(400)
+        }
+        guard let descriptor = records[sessionID]?.descriptor else { return .seconds(2) }
+        if descriptor.state.hasPrefix("working") { return .milliseconds(400) }
+        if descriptor.writable { return isPreview ? .milliseconds(1_200) : .milliseconds(750) }
+        return .seconds(2)
     }
 
     /// A cheap identity of what one subscribed resource would answer, or nil when it cannot be proven.
@@ -430,7 +532,7 @@ public actor SessionService {
         let record = try await authorizedRecord(id, capability: .conversationRead, discovered: discovered, access: access)
         if record.source == "rex" {
             guard let rex else { throw BridgeError("history_unavailable", "No readable conversation record is available.", status: 404) }
-            let result = try await rex.history(id, beforeSeq: beforeSeq, limit: limit)
+            let result = try await rex.history(id, beforeSeq: beforeSeq, limit: limit, discovered: true)
             let enriched = beforeSeq == nil ? await attachQueuedPrompts(id: id, record: record, snapshot: result) : result
             try await recheck(record, capability: .conversationRead, access: access)
             return enriched
@@ -452,7 +554,7 @@ public actor SessionService {
         let record = try await authorizedRecord(id, capability: .conversationRead, discovered: discovered, access: access)
         if record.source == "rex" {
             guard let rex else { throw BridgeError("history_unavailable", "No readable conversation record is available.", status: 404) }
-            let result = try await rex.archive(id, tail: tail, cursor: cursor, limit: limit)
+            let result = try await rex.archive(id, tail: tail, cursor: cursor, limit: limit, discovered: true)
             let snapshot = cursor == nil ? await attachQueuedPrompts(id: id, record: record, snapshot: result.snapshot) : result.snapshot
             try await recheck(record, capability: .conversationRead, access: access)
             return ConversationArchivePage(snapshot: snapshot, nextCursor: result.nextCursor, complete: result.complete)
@@ -472,7 +574,7 @@ public actor SessionService {
         if record.source == "rex" {
             guard let rex else { throw BridgeError("history_unavailable", "No readable conversation record is available.", status: 404) }
             let result = try await rex.toolText(id, messageID: messageID, generation: generation, field: field,
-                                               offset: offset, contentID: contentID, limit: limit)
+                                               offset: offset, contentID: contentID, limit: limit, discovered: true)
             try await recheck(record, capability: .conversationRead, access: access)
             return result
         }
@@ -491,7 +593,7 @@ public actor SessionService {
         let projectRoot: String?
         if record.source == "rex" {
             guard let rex else { throw BridgeError("image_unavailable", "No recorded image is available.", status: 404) }
-            let resolved = try await rex.imageRecord(id, referenceID: referenceID, generation: generation)
+            let resolved = try await rex.imageRecord(id, referenceID: referenceID, generation: generation, discovered: true)
             path = resolved.transcript
             image = resolved.record
             projectRoot = resolved.cwd ?? record.descriptor.cwd
@@ -530,7 +632,7 @@ public actor SessionService {
         let decoding = Task.detached { try HistoricalImageProjection().preview(bytes) }
         let result = try await withTaskCancellationHandler { try await decoding.value } onCancel: { decoding.cancel() }
         if record.source == "rex" {
-            _ = try await rex?.imageRecord(id, referenceID: referenceID, generation: generation)
+            _ = try await rex?.imageRecord(id, referenceID: referenceID, generation: generation, discovered: true)
         } else {
             _ = try await reader.image(path: path, agent: record.descriptor.agent, referenceID: referenceID, generation: generation)
         }
@@ -546,10 +648,12 @@ public actor SessionService {
         let record = try await authorizedRecord(id, capability: .conversationRead, discovered: discovered, access: access)
         if record.source == "rex" {
             guard let rex else { return PreviewSnapshot(text: nil, available: false) }
-            let (result, antigravityRows, claudeRows) = try await rex.previewWithScreen(id)
+            let (result, antigravityRows, claudeRows, isActiveTurn) = try await rex.previewWithScreen(id, discovered: true)
+            notePreviewActivity(sessionID: id, active: isActiveTurn)
             if let antigravityRows {
                 let extraction = AntigravityQueuedScreenExtractor().extract(lines: antigravityRows)
                 await queuedPrompts.observeScreen(sessionID: id, extraction: extraction)
+                recordQueuedScreenObserved(sessionID: id)
             }
             if let claudeRows {
                 await quota?.observeClaudeScreen(lines: claudeRows)
@@ -563,16 +667,34 @@ public actor SessionService {
         if record.descriptor.agent == "antigravity" {
             let extraction = AntigravityQueuedScreenExtractor().extract(lines: lines)
             await queuedPrompts.observeScreen(sessionID: id, extraction: extraction)
+            recordQueuedScreenObserved(sessionID: id)
         } else if record.descriptor.agent == "claude" {
             await quota?.observeClaudeScreen(lines: lines)
         }
-        let text = record.descriptor.agent == "antigravity"
-            ? AntigravityProseScreenExtractor().extract(lines: lines)
-            : AgentChatProseScreenExtractor().extract(lines: lines, agentKind: ChatAgentKind(source: record.descriptor.agent))
+        let extracted = LiveTerminalPreviewExtractor().extract(lines: lines, agent: record.descriptor.agent)
         // Compaction is printed on the agent's own working line, so it is read from the same rows.
         let compacting = TuiCompactionScreen.isCompacting(rows: lines)
+        notePreviewActivity(sessionID: id, active: extracted.isActiveTurn || compacting)
         try await recheck(record, capability: .conversationRead, access: access)
-        return PreviewSnapshot(text: text, available: true, compacting: compacting)
+        return PreviewSnapshot(text: extracted.text, available: true, compacting: compacting)
+    }
+
+    private func notePreviewActivity(sessionID: String, active: Bool) {
+        if active {
+            if recentPreviewActivity.count >= 128, recentPreviewActivity[sessionID] == nil {
+                recentPreviewActivity.removeAll(keepingCapacity: true)
+            }
+            recentPreviewActivity[sessionID] = .now
+        } else {
+            recentPreviewActivity[sessionID] = nil
+        }
+    }
+
+    private func recordQueuedScreenObserved(sessionID: String) {
+        if lastQueuedScreenObservedAt.count >= 128, lastQueuedScreenObservedAt[sessionID] == nil {
+            lastQueuedScreenObservedAt.removeAll(keepingCapacity: true)
+        }
+        lastQueuedScreenObservedAt[sessionID] = .now
     }
 
     public func send(id: String, request: SendRequest, access: SessionAccess? = nil) async throws -> MutationReceipt {
@@ -659,14 +781,17 @@ public actor SessionService {
         guard record.descriptor.agent == "antigravity" else { return snapshot }
         let working = record.descriptor.state.hasPrefix("working") || snapshot.currentTurnCompleted == false
         let hasQueued = await queuedPrompts.hasEntries(sessionID: id)
-        if record.descriptor.writable, (working || hasQueued) {
-            if record.source == "rex", let rex, let rows = try? await rex.screenRows(id) {
+        let observedRecently = lastQueuedScreenObservedAt[id].map { ContinuousClock.now - $0 < .seconds(1) } ?? false
+        if record.descriptor.writable, (working || hasQueued), !observedRecently {
+            if record.source == "rex", let rex, let rows = try? await rex.screenRows(id, discovered: true) {
                 await queuedPrompts.observeScreen(sessionID: id, extraction: AntigravityQueuedScreenExtractor().extract(lines: rows))
+                recordQueuedScreenObserved(sessionID: id)
             } else if record.source != "rex", let surface = record.descriptor.surfaceID,
                       let screen = try? await cmux.request("surface.read_text", params: ["surface_id": .string(surface)]),
                       let text = screen["text"].string {
                 let rows = text.components(separatedBy: .newlines)
                 await queuedPrompts.observeScreen(sessionID: id, extraction: AntigravityQueuedScreenExtractor().extract(lines: rows))
+                recordQueuedScreenObserved(sessionID: id)
             }
         }
         let items = await queuedPrompts.reconcile(
@@ -685,7 +810,7 @@ public actor SessionService {
         let list: ModelChoiceList
         if record.source == "rex" {
             guard let rex else { throw BridgeError("models_unavailable", "No model list is available.", status: 404) }
-            list = try await rex.models(id)
+            list = try await rex.models(id, discovered: true)
         } else { list = modelCatalog.choices(agent: record.descriptor.agent) }
         try await recheck(record, capability: .conversationRead, access: access)
         return list
@@ -985,6 +1110,21 @@ public actor SessionService {
             guard current != nil, current == pending["workspace_id"].string?.lowercased() else { throw BridgeError("stale_binding", "The Feed binding changed before execution.", status: 409) }
         }
         do {
+            if requestID.hasPrefix("rex-decision:") {
+                guard let rex else {
+                    throw BridgeError("request_expired", "This Rex decision is no longer available.", status: 409)
+                }
+                let workspace = pending["workspace_id"].string
+                try await rex.replyDecision(
+                    requestID: requestID,
+                    kind: kind,
+                    mode: body["mode"].string,
+                    selections: body["selections"].array?.compactMap(\.string)
+                ) {
+                    try await access?.require(.feedReply, workspace: workspace)
+                }
+                return try await complete(operation, access: access)
+            }
             let result = try await cmux.request(method, params: params)
             guard result["delivered"].bool != false, result["accepted"].bool != false else { throw BridgeError("outcome_unknown", "cmux did not confirm the decision.", status: 409) }
             return try await complete(operation, access: access)

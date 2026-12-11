@@ -20,6 +20,11 @@ public struct AntigravityProseScreenExtractor: Sendable {
         var index = anchor - 1
         while index >= lowerBound {
             let row = rows[index]
+            // If we hit a tool-output continuation marker (`⎿`), the lines below it are
+            // indented tool output rather than agent prose.
+            if row.trimmingCharacters(in: .whitespaces).hasPrefix("⎿") {
+                return nil
+            }
             // Committed blocks (`●`, `○`, `> `, `… N more actions …`) must always stop the walk
             // before chrome skipping, so a `● Running (...) (ctrl+o to expand)` row is never stepped over.
             if Self.isBoundary(row) { break }
@@ -41,31 +46,65 @@ public struct AntigravityProseScreenExtractor: Sendable {
         let nonEmpty = rows.indices.filter { !rows[$0].trimmingCharacters(in: .whitespaces).isEmpty }
         guard let lastNonEmpty = nonEmpty.last else { return nil }
         let footerWindow = Set(nonEmpty.suffix(4))
-        let spinnerWindow = Set(nonEmpty.suffix(12))
+        let spinnerWindow = Set(nonEmpty.suffix(36))
 
         // Tier 1: Braille spinner status line directly above the composer box (`⣷  Running command...`).
         for index in stride(from: lastNonEmpty, through: 0, by: -1) where spinnerWindow.contains(index) {
             if isBrailleStatusLine(rows[index]) { return index }
         }
         // Tier 2: Active turn mode bar at the very bottom (`esc to cancel ... auto · Gemini ...`),
-        // stepping above the composer box.
+        // stepping cleanly above the composer box (including any multi-line draft) and queued prompts.
         for index in stride(from: lastNonEmpty, through: 0, by: -1) where footerWindow.contains(index) {
             let trimmed = rows[index].trimmingCharacters(in: .whitespaces)
             let lower = trimmed.lowercased()
             if lower.hasPrefix("esc to cancel") {
-                var cursor = index - 1
-                while cursor >= 0 {
-                    let line = rows[cursor].trimmingCharacters(in: .whitespaces)
-                    if line.isEmpty || isScreenChrome(rows[cursor]) || line == ">" || line.hasPrefix("> ") {
-                        cursor -= 1
-                    } else {
-                        break
-                    }
-                }
-                return cursor + 1
+                return anchorAboveComposer(from: index - 1, in: rows)
             }
         }
         return nil
+    }
+
+    /// Walks upward from just above the `esc to cancel` footer bar, stepping cleanly over
+    /// the composer divider pair (including any wrapped multi-line draft inside) and any
+    /// queued-prompt block so Tier 2 never lands inside user input.
+    private static func anchorAboveComposer(from start: Int, in rows: [String]) -> Int {
+        var cursor = start
+        // Step over blank lines / chrome / composer box bounded by horizontal dividers.
+        while cursor >= 0 {
+            let trimmed = rows[cursor].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || isHorizontalDivider(trimmed) {
+                if isHorizontalDivider(trimmed) {
+                    // Look upward for the matching top divider of the composer frame (bounded to 24 rows).
+                    let searchLimit = max(0, cursor - 24)
+                    var probe = cursor - 1
+                    var matchedTop: Int?
+                    while probe >= searchLimit {
+                        if isHorizontalDivider(rows[probe].trimmingCharacters(in: .whitespaces)) {
+                            matchedTop = probe
+                            break
+                        }
+                        probe -= 1
+                    }
+                    if let matchedTop {
+                        cursor = matchedTop - 1
+                        continue
+                    }
+                }
+                cursor -= 1
+                continue
+            }
+            if isScreenChrome(rows[cursor]) || trimmed == ">" || trimmed.hasPrefix("> ") {
+                cursor -= 1
+                continue
+            }
+            break
+        }
+        return cursor + 1
+    }
+
+    static func isHorizontalDivider(_ trimmed: String) -> Bool {
+        guard trimmed.count >= 4 else { return false }
+        return trimmed.allSatisfy { $0 == "─" || $0 == "━" || $0 == "═" }
     }
 
     static func isBrailleStatusLine(_ row: String) -> Bool {

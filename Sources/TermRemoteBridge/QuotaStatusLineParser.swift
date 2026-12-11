@@ -1,23 +1,56 @@
+import CryptoKit
 import Foundation
 import TermRemoteCore
 
 /// Pure parser turning Claude Code and Antigravity official `statusLine` stdin payloads
 /// (plus Claude's passive terminal warning banner) into sanitized ``AgentQuotaEntry`` snapshots.
 public struct QuotaStatusLineParser: Sendable {
+    public struct Observation: Sendable {
+        public let entry: AgentQuotaEntry
+        /// Opaque truncated SHA-256 digest of the reporting CLI session identifier (never stores raw IDs).
+        public let sessionTag: String?
+
+        public init(entry: AgentQuotaEntry, sessionTag: String? = nil) {
+            self.entry = entry
+            self.sessionTag = sessionTag
+        }
+    }
+
     public init() {}
 
     /// Parses a Claude Code or Antigravity `statusLine` JSON payload, returning `nil` when no quota fields are present.
     public func parseStatusLine(agent: String, data: Data, now: Date = Date()) -> AgentQuotaEntry? {
+        parseStatusLineObservation(agent: agent, data: data, now: now)?.entry
+    }
+
+    /// Parses a `statusLine` JSON payload together with an opaque hashed session tag when the CLI reports a session ID.
+    public func parseStatusLineObservation(agent: String, data: Data, now: Date = Date()) -> Observation? {
         guard data.count <= 262_144,
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let entry: AgentQuotaEntry?
         switch agent {
         case "claude":
-            return parseClaudeStatusLine(root, now: now)
+            entry = parseClaudeStatusLine(root, now: now)
         case "antigravity":
-            return parseAntigravityStatusLine(root, now: now)
+            entry = parseAntigravityStatusLine(root, now: now)
         default:
             return nil
         }
+        guard let entry else { return nil }
+        return Observation(entry: entry, sessionTag: extractSessionTag(from: root))
+    }
+
+    private func extractSessionTag(from root: [String: Any]) -> String? {
+        let keys = ["session_id", "conversation_id", "sessionId", "conversationId"]
+        for key in keys {
+            if let raw = root[key] as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                let digest = SHA256.hash(data: Data(trimmed.utf8))
+                return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+            }
+        }
+        return nil
     }
 
     /// Parses Claude Code's `rate_limits` object (`five_hour`, `seven_day`, per-model caps, and `extra_usage`).

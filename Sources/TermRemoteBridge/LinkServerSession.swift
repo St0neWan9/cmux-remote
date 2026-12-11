@@ -200,8 +200,9 @@ actor LinkServerSession {
                         try await send(LinkFrame(kind: "event", id: frame.id, data: Data(authority.epoch.utf8), status: 200, index: sequence, final: false))
                     }
                 }
-                // Intended cadence of observation for snapshot-only backends; cancelled with the subscription.
-                try await Task.sleep(for: .seconds(2))
+                // Adaptive cadence: active conversations observe quickly via cheap metadata/text checks;
+                // idle/list/feed subscriptions stay at their slower interval. Cancelled with the subscription.
+                try await Task.sleep(for: await router.subscriptionInterval(uri: frame.uri!))
             }
         } catch { if !Task.isCancelled { await close() } }
     }

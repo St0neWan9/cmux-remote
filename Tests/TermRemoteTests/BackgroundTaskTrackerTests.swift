@@ -117,4 +117,86 @@ import TermRemoteCore
     @Test func malformedAndUnrelatedRowsAreIgnored() {
         #expect(BackgroundTaskTracker().running(in: ["not json", "{\"type\":\"user\"}", ""], at: Date()).isEmpty)
     }
+
+    @Test func claudeGoalAttachmentTracksActiveGoalAndClearsWhenMetOrCleared() throws {
+        let goalStatus: [String: Any] = [
+            "type": "attachment",
+            "uuid": "goal-1",
+            "timestamp": "2026-12-09T23:26:30.677Z",
+            "attachment": [
+                "type": "goal_status",
+                "met": false,
+                "sentinel": true,
+                "condition": "把三层 recipe 全部推上线测试直到全部可用为止",
+            ],
+        ]
+        let goalMet: [String: Any] = [
+            "type": "attachment",
+            "uuid": "goal-2",
+            "timestamp": "2026-12-09T23:45:00.000Z",
+            "attachment": [
+                "type": "goal_status",
+                "met": true,
+                "sentinel": true,
+                "condition": "把三层 recipe 全部推上线测试直到全部可用为止",
+            ],
+        ]
+        let goalCleared: [String: Any] = [
+            "type": "attachment",
+            "uuid": "goal-3",
+            "timestamp": "2026-12-09T23:46:00.000Z",
+            "attachment": [
+                "type": "queued_command",
+                "prompt": "Goal cleared",
+                "origin": ["kind": "auto-continuation"],
+            ],
+        ]
+        let setLine = String(decoding: try JSONSerialization.data(withJSONObject: goalStatus), as: UTF8.self)
+        let metLine = String(decoding: try JSONSerialization.data(withJSONObject: goalMet), as: UTF8.self)
+        let clearedLine = String(decoding: try JSONSerialization.data(withJSONObject: goalCleared), as: UTF8.self)
+
+        let running = BackgroundTaskTracker().running(in: [setLine], at: Date())
+        #expect(running.count == 1)
+        #expect(running.first?.id == BackgroundTaskTracker.claudeGoalTaskID)
+        #expect(running.first?.tool == "Goal")
+        #expect(running.first?.summary == "把三层 recipe 全部推上线测试直到全部可用为止")
+
+        #expect(BackgroundTaskTracker().running(in: [setLine, metLine], at: Date()).isEmpty)
+        #expect(BackgroundTaskTracker().running(in: [setLine, clearedLine], at: Date()).isEmpty)
+    }
+
+    @Test func claudeMidTurnGoalQueuedCommandNormalizesToChronologicalUserPrompt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("claude-goal.jsonl")
+
+        let goalSet = #"{"type":"attachment","uuid":"u-goal-status","timestamp":"2026-12-09T23:26:30.677Z","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"把三层 recipe 推上线测试"}}"#
+        let goalPrompt = #"{"type":"attachment","uuid":"u-goal-prompt","timestamp":"2026-12-09T23:26:30.677Z","attachment":{"type":"queued_command","prompt":"Goal set: 把三层 recipe 推上线测试","origin":{"kind":"auto-continuation"}}}"#
+        let replyAfter = #"{"type":"assistant","uuid":"a-after","timestamp":"2026-12-09T23:27:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"正在推进三层 recipe 上线。"}]}}"#
+        try Data(([goalSet, goalPrompt, replyAfter].joined(separator: "\n") + "\n").utf8).write(to: file)
+
+        let reader = TranscriptReader()
+        let page = try await reader.archive(path: file.path, agent: "claude", tail: 20, cursor: nil, limit: 20, reportsBackgroundTasks: true)
+
+        // The `/goal ...` user message appears chronologically BEFORE the assistant's subsequent reply.
+        let userIdx = try #require(page.snapshot.messages.firstIndex(where: { $0.role == .user }))
+        let assistantIdx = try #require(page.snapshot.messages.firstIndex(where: { $0.role == .agent }))
+        #expect(userIdx < assistantIdx)
+        if case .prose(let prose) = page.snapshot.messages[userIdx].kind {
+            #expect(prose.text == "/goal 把三层 recipe 推上线测试")
+        } else {
+            Issue.record("Expected normalized /goal user prose message")
+        }
+
+        // OutgoingPromptMatcher drops the phone's `/goal ...` prompt immediately once normalized.
+        let outgoing = [OutgoingPrompt(request: SendRequest(text: "/goal 把三层 recipe 推上线测试"), after: [], generation: page.snapshot.generation)]
+        #expect(OutgoingPromptMatcher().pending(outgoing, messages: page.snapshot.messages, generation: page.snapshot.generation).isEmpty)
+
+        // Active goal surfaces in backgroundTasks and is readable by latestClaudeGoalText.
+        #expect(page.snapshot.backgroundTasks?.contains(where: { $0.id == BackgroundTaskTracker.claudeGoalTaskID && $0.tool == "Goal" }) == true)
+        let detail = try #require(BackgroundTaskTracker.latestClaudeGoalText(inTranscript: file.path))
+        #expect(detail.active)
+        #expect(detail.condition == "把三层 recipe 推上线测试")
+    }
 }
