@@ -553,7 +553,7 @@ public actor TranscriptReader {
            cached.inode == metadata.inode, cached.size == metadata.size, cached.modified == metadata.modified,
            cached.generation == generation, cached.count == count,
            cached.reportsBackgroundTasks == reportsBackgroundTasks,
-           cached.runningTasks == newestTasks {
+           Self.archiveTasksMatch(cached: cached, incoming: newestTasks) {
             archiveNewestSequence += 1
             archiveNewestOrder[cacheKey] = archiveNewestSequence
             return cached.page
@@ -583,6 +583,13 @@ public actor TranscriptReader {
         return ConversationArchivePage(snapshot: ConversationSnapshot(messages: [], hasMore: !finished, generation: generation, clipped: false),
                                        nextCursor: finished ? nil : encodeArchiveCursor(generation: generation, offset: windowEnd),
                                        complete: finished)
+    }
+    private static func archiveTasksMatch(cached: CachedArchiveNewest, incoming: [BackgroundAgentTask]?) -> Bool {
+        if cached.runningTasks == incoming { return true }
+        // Once the off-actor full-window scan finishes with the exact same task list the cached
+        // page already reported (commonly `[]`), keep the cache hit instead of re-parsing 512 KiB.
+        guard let incoming else { return false }
+        return (cached.page.snapshot.backgroundTasks ?? []) == incoming
     }
     private func storeArchiveNewest(_ entry: CachedArchiveNewest, for key: String) {
         if archiveNewestCache[key] == nil, archiveNewestCache.count >= Self.archiveNewestCapacity,
