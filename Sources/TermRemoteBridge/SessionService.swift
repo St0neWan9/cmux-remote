@@ -451,13 +451,11 @@ public actor SessionService {
     }
     public func acceptEvent(_ frame: JSONValue) {
         if let boot = frame["boot_id"].string, eventBoot != nil && eventBoot != boot {
-            liveBindings.removeAll(); records.removeAll(); lastDiscoveryAt = nil
-            recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+            clearCmuxEventBindings(resetStreamState: false)
         }
         eventBoot = frame["boot_id"].string ?? eventBoot
         if frame["type"].string == "ack", frame["resume"]["gap"].bool == true {
-            liveBindings.removeAll(); records.removeAll(); lastDiscoveryAt = nil
-            recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+            clearCmuxEventBindings(resetStreamState: false)
         }
         if let seq = frame["seq"].int { eventSequence = seq }
         guard frame["type"].string == "event", frame["category"].string == "agent",
@@ -474,8 +472,30 @@ public actor SessionService {
     public func eventCursor() -> Int? { eventSequence }
     /// A disconnected/gapped stream cannot keep hook-derived targets writable.
     public func invalidateEventBindings() {
-        liveBindings.removeAll(); records.removeAll(); eventSequence = nil; eventBoot = nil
-        lastDiscoveryAt = nil; recentPreviewActivity.removeAll(); lastQueuedScreenObservedAt.removeAll()
+        clearCmuxEventBindings(resetStreamState: true)
+    }
+    private func clearCmuxEventBindings(resetStreamState: Bool) {
+        let hadEventState = !liveBindings.isEmpty || eventSequence != nil || eventBoot != nil
+        liveBindings.removeAll()
+        if resetStreamState {
+            eventSequence = nil
+            eventBoot = nil
+        }
+        // Only invalidate cached cmux records when the cmux event stream actually held state.
+        // Rex conversations are discovered from Rex's own provider, and when cmux desktop's event
+        // stream is disconnected/retrying every 5s with no hook bindings, wiping `records` would
+        // cause in-flight Rex/cmux-tui reads to fail `recheck()` with spurious 409 stale_binding
+        // ("read-only") errors.
+        guard hadEventState else { return }
+        let cmuxIDs = records.compactMap { $0.value.source != "rex" ? $0.key : nil }
+        for id in cmuxIDs {
+            records.removeValue(forKey: id)
+            recentPreviewActivity.removeValue(forKey: id)
+            lastQueuedScreenObservedAt.removeValue(forKey: id)
+        }
+        if !cmuxIDs.isEmpty {
+            lastDiscoveryAt = nil
+        }
     }
 
     /// Adaptive observation cadence for link subscriptions: active conversations poll rapidly

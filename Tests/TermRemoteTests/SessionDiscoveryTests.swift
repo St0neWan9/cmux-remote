@@ -103,4 +103,24 @@ private actor DiscoveryCmux: CmuxControlling {
         await #expect(throws: BridgeError.self) { _ = try await service.send(id: "hook-managed", request: .init(text: "must not target the old surface")) }
     }
 
+    @Test func idleEventInvalidationWithoutHookStateDoesNotDropDiscoveredRecords() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let transcript = root.appendingPathComponent("managed.jsonl")
+        let line = #"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"ready"}]}}"# + "\n"
+        try Data(line.utf8).write(to: transcript)
+
+        let service = SessionService(cmux: DemoCmux(transcript: transcript.path, project: root.path), home: root, transcriptRoots: [root])
+        let listed = try await service.sessions()
+        let id = try #require(listed.first?.id)
+
+        // Repeated reconnect invalidations from CmuxEventMonitor while cmux desktop's event stream
+        // never held any hook bindings must not evict cached records and trigger 409 stale_binding.
+        await service.invalidateEventBindings()
+        let page = try await service.archive(id: id, tail: 20, cursor: nil, limit: 20, discovered: true, access: nil)
+        #expect(page.snapshot.messages.count == 1)
+    }
+
 }
