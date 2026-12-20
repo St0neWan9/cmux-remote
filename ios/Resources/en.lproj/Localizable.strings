@@ -185,6 +185,9 @@
 "project.view_mode" = "Display mode";
 "project.view_rendered" = "Rendered";
 "project.view_source" = "Source";
+"project.changes_short" = "Changes";
+"project.go_up" = "Up";
+"project.open_path" = "Open path";
 "chat.attachment" = "Attachment";
 "chat.image_metadata" = "Attachment information is available. View this image on your Mac.";
 "chat.exit_code" = "Exit code: %ld";

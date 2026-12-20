@@ -109,6 +109,10 @@ data class ProjectUi(
     val error: String? = null,
     /** `files`, `changes`, `diff` (the whole working tree) or `file`. */
     val mode: String = "files",
+    /** Where the current file/diff was opened from (`files` or `changes`), for navigating back up. */
+    val openedFrom: String = "files",
+    /** Whether the current file uses rendered/highlighted display (true) or plain source (false). */
+    val rendered: Boolean = true,
     /** The relative path typed into the page. */
     val inputPath: String = "",
 )
@@ -317,6 +321,8 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     val feedHost: StateFlow<String?> = _feedHost.asStateFlow()
     private val _project = MutableStateFlow<ProjectUi?>(null)
     val project: StateFlow<ProjectUi?> = _project.asStateFlow()
+    /** Per-session project state preserved when switching back to the conversation and returning. */
+    private val savedProjects = LinkedHashMap<String, ProjectUi>()
     private val _image = MutableStateFlow<ImageUi?>(null)
     val image: StateFlow<ImageUi?> = _image.asStateFlow()
     private val _group = MutableStateFlow<GroupUi?>(null)
@@ -598,6 +604,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         }
         lives.remove(id)?.stop()
         hosts.removeAll { it.id == id }
+        savedProjects.keys.removeAll { it.startsWith("$id:") }
         closeConversationMirror()
         _conversation.value = null
         openHostID = null
@@ -2029,6 +2036,9 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
 
     fun open(hosted: HostedSession) {
         val host = hosts.firstOrNull { it.id == hosted.hostID } ?: return
+        if (_project.value != null && (_conversation.value?.session?.id != hosted.session.id || openHostID != host.id)) {
+            closeProject()
+        }
         repository = host.repository
         openHostID = host.id
         _selectedKey.value = hosted.hostID + ":" + hosted.session.id
@@ -2319,6 +2329,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun close() {
+        if (_project.value != null) closeProject()
         backfill?.cancel()
         openRefreshJob?.cancel()
         openRefreshJob = null
@@ -2474,9 +2485,23 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         _feedHost.value = null
     }
 
+    private fun projectSessionKey(sessionID: String): String = "${openHostID.orEmpty()}:$sessionID"
+
+    private fun saveCurrentProject() {
+        val current = _project.value ?: return
+        val sessionID = _conversation.value?.session?.id ?: return
+        val key = projectSessionKey(sessionID)
+        savedProjects.remove(key)
+        savedProjects[key] = current.copy(loading = false)
+        while (savedProjects.size > 24) {
+            val oldest = savedProjects.keys.firstOrNull() ?: break
+            savedProjects.remove(oldest)
+        }
+    }
+
     fun openProject() = openProjectAt(null)
 
-    /** Opens the project page at a file a tool referenced, or at the project file tree. */
+    /** Opens the project page at a file a tool referenced, or resumes this conversation's last folder/file. */
     fun openProjectAt(path: String?) {
         val conversation = _conversation.value ?: return
         dev.trenta.termremote.data.Diagnostics.log(
@@ -2484,24 +2509,53 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
             "open",
             "project ${conversation.session.id.take(8)}",
         )
-        val initialMode = if (path.isNullOrBlank()) "files" else "file"
-        _project.value = ProjectUi(mode = initialMode, inputPath = path.orEmpty())
+        val key = projectSessionKey(conversation.session.id)
+        val saved = savedProjects[key]
         projectJob?.cancel()
         if (path.isNullOrBlank()) {
+            if (saved != null) {
+                _project.value = saved
+                val needsFetch = when (saved.mode) {
+                    "file" -> saved.text == null && !saved.selectedPath.isNullOrBlank()
+                    "diff" -> saved.text == null
+                    "changes" -> saved.changes.isEmpty() && saved.error == null
+                    else -> saved.directoryEntries.isEmpty() && saved.error == null
+                }
+                if (needsFetch) refreshProject()
+                return
+            }
+            _project.value = ProjectUi(mode = "files", inputPath = "")
             loadProjectDirectory("")
         } else {
-            loadProjectFile(path)
+            val base = saved ?: ProjectUi()
+            _project.value = base.copy(
+                mode = "file",
+                openedFrom = "files",
+                directoryPath = parentDirectoryOf(path),
+                selectedPath = path,
+                inputPath = path,
+                rendered = dev.trenta.termremote.ui.ProjectFileFormat.detectPath(path).supportsRenderedView,
+                text = null,
+                loading = true,
+                error = null,
+            )
+            readProject("file", path)
         }
     }
 
     fun closeProject() {
         projectJob?.cancel()
         projectJob = null
+        saveCurrentProject()
         _project.value = null
     }
 
     fun setProjectPath(text: String) {
         _project.update { it?.copy(inputPath = text) }
+    }
+
+    fun setProjectRendered(rendered: Boolean) {
+        _project.update { it?.copy(rendered = rendered) }
     }
 
     /** Reads any relative path the reader typed. */
@@ -2510,7 +2564,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         if (path.isEmpty()) {
             showProjectFiles()
         } else {
-            loadProjectFile(path)
+            loadProjectFile(path, from = "files")
         }
     }
 
@@ -2526,13 +2580,38 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     fun openProjectParentDirectory() {
         val current = _project.value?.directoryPath.orEmpty()
         if (current.isEmpty()) return
-        val parent = current.substringBeforeLast('/', missingDelimiterValue = "")
-        loadProjectDirectory(parent)
+        loadProjectDirectory(parentDirectoryOf(current))
+    }
+
+    /** Steps up one level inside the project explorer: file -> parent folder (or changes), folder -> parent folder. */
+    fun navigateProjectUp() {
+        val current = _project.value ?: return
+        when (current.mode) {
+            "file" -> {
+                if (current.openedFrom == "changes") {
+                    showProjectChanges()
+                } else {
+                    val activePath = current.selectedPath ?: current.text?.path.orEmpty()
+                    val parent = if (activePath.isNotEmpty()) parentDirectoryOf(activePath) else current.directoryPath
+                    loadProjectDirectory(parent)
+                }
+            }
+            "diff" -> {
+                if (!current.selectedPath.isNullOrEmpty()) {
+                    showProjectChanges()
+                }
+            }
+            "files" -> {
+                if (current.directoryPath.isNotEmpty()) {
+                    openProjectParentDirectory()
+                }
+            }
+        }
     }
 
     /** The whole working tree's diff, without a path scoping it. */
     fun showProjectDiff() {
-        _project.update { it?.copy(mode = "diff", selectedPath = null, text = null, loading = true, error = null) }
+        _project.update { it?.copy(mode = "diff", openedFrom = "files", selectedPath = null, text = null, loading = true, error = null) }
         readProject("diff", "")
     }
 
@@ -2551,14 +2630,16 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /** A changed file: a deletion is shown as its diff, everything else as its text. */
+    /** Opens a file from either the directory browser or the changed-files list. */
     fun selectChange(path: String) {
-        val change = _project.value?.changes?.firstOrNull { it.path == path }
+        val currentMode = _project.value?.mode ?: "files"
+        val origin = if (currentMode == "changes") "changes" else "files"
+        val change = if (origin == "changes") _project.value?.changes?.firstOrNull { it.path == path } else null
         if (change != null && change.status.trim().startsWith("D")) {
-            _project.update { it?.copy(mode = "diff", selectedPath = path, inputPath = path, loading = true, error = null) }
+            _project.update { it?.copy(mode = "diff", openedFrom = "changes", selectedPath = path, inputPath = path, loading = true, error = null) }
             readProject("diff", path)
         } else {
-            loadProjectFile(path)
+            loadProjectFile(path, from = origin)
         }
     }
 
@@ -2568,7 +2649,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
             "files" -> loadProjectDirectory(project.directoryPath)
             "changes" -> showProjectChanges()
             "diff" -> readProject("diff", project.selectedPath.orEmpty())
-            else -> project.selectedPath?.let(::loadProjectFile)
+            else -> project.selectedPath?.let { loadProjectFile(it, from = project.openedFrom) }
         }
     }
 
@@ -2598,9 +2679,28 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun loadProjectFile(path: String) {
-        _project.update { it?.copy(mode = "file", selectedPath = path, inputPath = path, text = null, loading = true, error = null) }
+    private fun loadProjectFile(path: String, from: String = "files") {
+        val format = dev.trenta.termremote.ui.ProjectFileFormat.detectPath(path)
+        _project.update { current ->
+            current?.copy(
+                mode = "file",
+                openedFrom = from,
+                directoryPath = if (from == "files") parentDirectoryOf(path) else current.directoryPath,
+                selectedPath = path,
+                inputPath = path,
+                rendered = format.supportsRenderedView,
+                text = null,
+                loading = true,
+                error = null,
+            )
+        }
         readProject("file", path)
+    }
+
+    private fun parentDirectoryOf(path: String): String {
+        val trimmed = path.trimEnd('/')
+        val slash = trimmed.lastIndexOf('/')
+        return if (slash < 0) "" else trimmed.substring(0, slash)
     }
 
     private fun readProject(resource: String, path: String) {

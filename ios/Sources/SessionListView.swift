@@ -170,6 +170,7 @@ struct SessionListView: View {
                 if let selectedConversation {
                     // The page shows its Mac's link as the list does, so the two never disagree.
                     ConversationView(model: selectedConversation, hostName: selectedHostName,
+                                     projectModel: model.project(session: selectedConversation.session, client: selectedConversation.client),
                                      linkState: { model.shownLinkState(of: selectedConversation.client) },
                                      retryLink: { await model.reconnect(client: selectedConversation.client) })
                 }

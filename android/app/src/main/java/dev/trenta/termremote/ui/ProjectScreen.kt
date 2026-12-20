@@ -8,13 +8,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -23,25 +24,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,12 +59,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,7 +82,7 @@ import dev.trenta.termremote.ui.theme.MobileDesign
 
 private const val LIST_WIDTH_DP = 240
 
-/** A conversation's project explorer: browse files, view source/rendered md/py/js/ts, or inspect git changes/diff. */
+/** A conversation's project explorer: compact header, parent-up navigation, and full-bleed file viewing. */
 @Composable
 fun ProjectScreen(
     title: String,
@@ -86,11 +97,15 @@ fun ProjectScreen(
     directoryPath: String = "",
     directoryEntries: List<ProjectFileEntry> = emptyList(),
     directoryTruncated: Boolean = false,
+    openedFrom: String = "files",
+    rendered: Boolean = true,
+    onSetRendered: (Boolean) -> Unit = {},
     onOpenDirectory: (String) -> Unit = {},
     onOpenParentDirectory: () -> Unit = {},
+    onNavigateUp: () -> Unit = onOpenParentDirectory,
     onOpenPath: ((String) -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
-    /** `files`, `changes`, `diff` or `file`; the page keeps the reader's choice on refresh. */
+    /** `files`, `changes`, `diff` or `file`; the page keeps the reader's choice across visits. */
     mode: String = "files",
     inputPath: String = "",
     onPathChange: (String) -> Unit = {},
@@ -101,110 +116,305 @@ fun ProjectScreen(
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
+    var showPathBar by remember { mutableStateOf(false) }
+
+    val activeFilePath = selectedPath?.takeIf { it.isNotEmpty() } ?: text?.path.orEmpty()
+    val fileFormat = remember(activeFilePath, mode) {
+        if (mode == "file") ProjectFileFormat.detectPath(activeFilePath) else ProjectFileFormat.Plain
+    }
+    val canNavigateUp = when (mode) {
+        "file" -> true
+        "diff" -> !selectedPath.isNullOrEmpty()
+        "files" -> directoryPath.isNotEmpty()
+        else -> false
+    }
+
+    val copyAction: (() -> Unit)? = text?.text?.takeIf { it.isNotEmpty() }?.let { body ->
+        { clipboard.setText(androidx.compose.ui.text.AnnotatedString(body)) }
+    }
+    val shareAction: (() -> Unit)? = text?.text?.takeIf { it.isNotEmpty() }?.let { body ->
+        {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_TEXT, body)
+            }
+            context.startActivity(
+                android.content.Intent.createChooser(send, null)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
     Column(
         modifier
             .fillMaxSize()
             .background(MobileDesign.Canvas)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        ProjectHeader(
-            title = title,
+        CompactProjectHeader(
+            mode = mode,
+            activeFilePath = activeFilePath,
+            fileFormat = fileFormat,
+            rendered = rendered,
+            loading = loading,
+            showPathBar = showPathBar,
             onBack = onBack,
-            onCopy = text?.let { shown ->
-                {
-                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(shown.text))
-                }
-            },
-            onShare = text?.let { shown ->
-                {
-                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(android.content.Intent.EXTRA_TEXT, shown.text)
-                    }
-                    context.startActivity(
-                        android.content.Intent.createChooser(send, null)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            },
+            onShowFiles = onShowFiles,
+            onShowChanges = onShowChanges,
+            onShowDiff = onShowDiff,
+            onToggleRendered = { onSetRendered(!rendered) },
+            onTogglePathBar = { showPathBar = !showPathBar },
+            onCopy = copyAction,
+            onShare = shareAction,
             onRefresh = onRefresh,
         )
-        if (error != null) {
-            Text(
-                error,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MobileDesign.PageInset, vertical = 4.dp),
+
+        if (showPathBar) {
+            InlinePathBar(
+                inputPath = inputPath,
+                onPathChange = onPathChange,
+                onSubmit = {
+                    if (inputPath.isNotBlank()) {
+                        showPathBar = false
+                        onOpenPathInput()
+                    }
+                },
+                onClose = { showPathBar = false },
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = MobileDesign.PageInset, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = inputPath,
-                onValueChange = onPathChange,
-                modifier = Modifier.weight(1f).testTag("project.path"),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                placeholder = { Text(stringResource(R.string.project_path_placeholder), color = MobileDesign.Muted, style = MaterialTheme.typography.labelMedium) },
-                shape = RoundedCornerShape(14.dp),
-            )
-            Text(
-                text = stringResource(R.string.project_read_file),
-                color = MobileDesign.Accent,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenPathInput).padding(horizontal = 8.dp, vertical = 8.dp),
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = MobileDesign.PageInset, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ModeChoice(stringResource(R.string.project_files), mode == "files", "project.mode.files", onShowFiles)
-            ModeChoice(stringResource(R.string.project_read_file_short), mode == "file", "project.mode.file", onOpenPathInput)
-            ModeChoice(stringResource(R.string.project_diff), mode == "diff", "project.mode.diff", onShowDiff)
-            ModeChoice(stringResource(R.string.project_changed_files), mode == "changes", "project.mode.changes", onShowChanges)
-        }
+
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val compact = minOf(maxWidth, maxHeight).value < PaneLayoutPolicy.COMPACT_MAX_DP
-            val emptyLoading = loading && ((mode == "files" && directoryEntries.isEmpty()) || (mode == "changes" && changes.isEmpty()))
-            if (emptyLoading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WorkingIndicator()
+            Column(Modifier.fillMaxSize()) {
+                if (compact && canNavigateUp) {
+                    ParentNavigationStrip(
+                        mode = mode,
+                        openedFrom = openedFrom,
+                        directoryPath = directoryPath,
+                        activeFilePath = activeFilePath,
+                        fileFormat = fileFormat,
+                        truncated = text?.truncated == true,
+                        onNavigateUp = onNavigateUp,
+                        onOpenDirectory = onOpenDirectory,
+                    )
                 }
-            } else if (compact) {
-                CompactProjectBody(
-                    changes = changes,
-                    directoryPath = directoryPath,
-                    directoryEntries = directoryEntries,
-                    directoryTruncated = directoryTruncated,
-                    selectedPath = selectedPath,
-                    text = text,
-                    loading = loading,
-                    mode = mode,
-                    onSelect = onSelect,
-                    onOpenDirectory = onOpenDirectory,
-                    onOpenParentDirectory = onOpenParentDirectory,
+                HorizontalDivider(thickness = 0.5.dp, color = MobileDesign.Line)
+
+                if (error != null) {
+                    Text(
+                        error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    val emptyLoading = loading && ((mode == "files" && directoryEntries.isEmpty()) || (mode == "changes" && changes.isEmpty()))
+                    if (emptyLoading) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            WorkingIndicator()
+                        }
+                    } else if (compact) {
+                        CompactProjectBody(
+                            changes = changes,
+                            directoryEntries = directoryEntries,
+                            directoryTruncated = directoryTruncated,
+                            selectedPath = selectedPath,
+                            text = text,
+                            loading = loading,
+                            mode = mode,
+                            rendered = rendered,
+                            onSelect = onSelect,
+                            onOpenDirectory = onOpenDirectory,
+                        )
+                    } else {
+                        WideProjectBody(
+                            changes = changes,
+                            directoryPath = directoryPath,
+                            directoryEntries = directoryEntries,
+                            directoryTruncated = directoryTruncated,
+                            selectedPath = selectedPath,
+                            text = text,
+                            loading = loading,
+                            mode = mode,
+                            rendered = rendered,
+                            onSelect = onSelect,
+                            onOpenDirectory = onOpenDirectory,
+                            onOpenParentDirectory = onOpenParentDirectory,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactProjectHeader(
+    mode: String,
+    activeFilePath: String,
+    fileFormat: ProjectFileFormat,
+    rendered: Boolean,
+    loading: Boolean,
+    showPathBar: Boolean,
+    onBack: () -> Unit,
+    onShowFiles: () -> Unit,
+    onShowChanges: () -> Unit,
+    onShowDiff: () -> Unit,
+    onToggleRendered: () -> Unit,
+    onTogglePathBar: () -> Unit,
+    onCopy: (() -> Unit)?,
+    onShare: (() -> Unit)?,
+    onRefresh: (() -> Unit)?,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        HeaderIconButton(
+            label = stringResource(R.string.common_back),
+            icon = Icons.Rounded.ChevronLeft,
+            tint = MobileDesign.Ink,
+            onClick = onBack,
+        )
+
+        if (mode == "file") {
+            val fileName = activeFilePath.substringAfterLast('/').ifEmpty { stringResource(R.string.project_read_file_short) }
+            val parentDir = activeFilePath.substringBeforeLast('/', missingDelimiterValue = "")
+            Column(Modifier.weight(1f).padding(horizontal = 2.dp)) {
+                Text(
+                    text = fileName,
+                    color = MobileDesign.Ink,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                WideProjectBody(
-                    changes = changes,
-                    directoryPath = directoryPath,
-                    directoryEntries = directoryEntries,
-                    directoryTruncated = directoryTruncated,
-                    selectedPath = selectedPath,
-                    text = text,
-                    loading = loading,
-                    mode = mode,
-                    onSelect = onSelect,
-                    onOpenDirectory = onOpenDirectory,
-                    onOpenParentDirectory = onOpenParentDirectory,
+                if (parentDir.isNotEmpty()) {
+                    Text(
+                        text = parentDir,
+                        color = MobileDesign.Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (fileFormat.supportsRenderedView) {
+                Text(
+                    text = stringResource(if (rendered) R.string.project_view_source else R.string.project_view_rendered),
+                    color = MobileDesign.Accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .testTag(if (rendered) "project.view.source" else "project.view.rendered")
+                        .clip(CircleShape)
+                        .background(MobileDesign.AccentSoft)
+                        .clickable(onClick = onToggleRendered)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+
+            Box {
+                HeaderIconButton(
+                    label = stringResource(R.string.common_more),
+                    icon = Icons.Rounded.MoreVert,
+                    tint = MobileDesign.Ink,
+                    onClick = { menuOpen = true },
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (onCopy != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_copy)) },
+                            onClick = { menuOpen = false; onCopy() },
+                        )
+                    }
+                    if (onShare != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_share)) },
+                            onClick = { menuOpen = false; onShare() },
+                        )
+                    }
+                    if (onRefresh != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.common_refresh)) },
+                            onClick = { menuOpen = false; onRefresh() },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.project_open_path)) },
+                        onClick = { menuOpen = false; onTogglePathBar() },
+                    )
+                }
+            }
+        } else {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MobileDesign.Soft)
+                        .padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    SegmentedModeTab(stringResource(R.string.project_files), mode == "files", "project.mode.files", onShowFiles)
+                    SegmentedModeTab(stringResource(R.string.project_changes_short), mode == "changes", "project.mode.changes", onShowChanges)
+                    SegmentedModeTab(stringResource(R.string.project_diff), mode == "diff", "project.mode.diff", onShowDiff)
+                }
+            }
+
+            HeaderIconButton(
+                label = stringResource(R.string.project_open_path),
+                icon = if (showPathBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                tint = if (showPathBar) MobileDesign.Accent else MobileDesign.Muted,
+                onClick = onTogglePathBar,
+            )
+
+            if (mode == "diff" && (onCopy != null || onShare != null)) {
+                Box {
+                    HeaderIconButton(
+                        label = stringResource(R.string.common_more),
+                        icon = Icons.Rounded.MoreVert,
+                        tint = MobileDesign.Ink,
+                        onClick = { menuOpen = true },
+                    )
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (onCopy != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_copy)) },
+                                onClick = { menuOpen = false; onCopy() },
+                            )
+                        }
+                        if (onShare != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_share)) },
+                                onClick = { menuOpen = false; onShare() },
+                            )
+                        }
+                        if (onRefresh != null) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.common_refresh)) },
+                                onClick = { menuOpen = false; onRefresh() },
+                            )
+                        }
+                    }
+                }
+            } else if (onRefresh != null) {
+                HeaderIconButton(
+                    label = stringResource(R.string.common_refresh),
+                    icon = Icons.Rounded.Refresh,
+                    tint = if (loading) MobileDesign.Accent else MobileDesign.Muted,
+                    onClick = onRefresh,
                 )
             }
         }
@@ -212,127 +422,314 @@ fun ProjectScreen(
 }
 
 @Composable
-private fun ProjectHeader(
-    title: String,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-    onCopy: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null,
-    onRefresh: (() -> Unit)? = null,
-) {
-    WhitePageHeader(
-        title = title,
-        dismissal = PageDismissal.Back,
-        onDismiss = onBack,
-        trailing = {
-            Row {
-                if (onCopy != null) HeaderAction(stringResource(R.string.common_copy), Icons.Rounded.ContentCopy, onCopy)
-                if (onShare != null) HeaderAction(stringResource(R.string.common_share), Icons.Rounded.Share, onShare)
-                if (onRefresh != null) HeaderAction(stringResource(R.string.common_refresh), Icons.Rounded.Refresh, onRefresh)
-            }
-        },
-    )
-}
-
-@Composable
-private fun ModeChoice(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+private fun SegmentedModeTab(label: String, selected: Boolean, tag: String, onClick: () -> Unit) {
     Text(
         text = label,
-        color = if (selected) MobileDesign.Canvas else MobileDesign.Muted,
+        color = if (selected) MobileDesign.Ink else MobileDesign.Muted,
         style = MaterialTheme.typography.labelMedium,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
         modifier = Modifier
             .testTag(tag)
             .semantics { this.selected = selected }
             .clip(CircleShape)
-            .background(if (selected) MobileDesign.Ink else MobileDesign.Soft)
+            .background(if (selected) MobileDesign.Canvas else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
 
 @Composable
-private fun HeaderAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+private fun HeaderIconButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    onClick: () -> Unit,
+) {
     Box(
-        modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick),
+        modifier = Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = MobileDesign.Muted, modifier = Modifier.size(19.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 
-/** Phone portrait: file browser or changed paths above the text, in one scrollable column. */
+@Composable
+private fun InlinePathBar(
+    inputPath: String,
+    onPathChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MobileDesign.Soft)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.weight(1f)) {
+            if (inputPath.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.project_path_placeholder),
+                    color = MobileDesign.Muted,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = inputPath,
+                onValueChange = onPathChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.labelMedium.copy(
+                    color = MobileDesign.Ink,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                cursorBrush = SolidColor(MobileDesign.Accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+                modifier = Modifier.fillMaxWidth().testTag("project.path"),
+            )
+        }
+        Text(
+            text = stringResource(R.string.project_read_file),
+            color = if (inputPath.isNotBlank()) MobileDesign.Accent else MobileDesign.Muted,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = inputPath.isNotBlank(), onClick = onSubmit)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+        )
+        Icon(
+            Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.common_close),
+            tint = MobileDesign.Muted,
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClose),
+        )
+    }
+}
+
+@Composable
+private fun ParentNavigationStrip(
+    mode: String,
+    openedFrom: String,
+    directoryPath: String,
+    activeFilePath: String,
+    fileFormat: ProjectFileFormat,
+    truncated: Boolean,
+    onNavigateUp: () -> Unit,
+    onOpenDirectory: (String) -> Unit,
+) {
+    val upLabel = when (mode) {
+        "file" -> if (openedFrom == "changes") {
+            stringResource(R.string.project_changes_short)
+        } else {
+            val parent = activeFilePath.substringBeforeLast('/', missingDelimiterValue = "")
+            if (parent.isEmpty()) stringResource(R.string.project_root) else parent.substringAfterLast('/')
+        }
+        "diff" -> stringResource(R.string.project_changes_short)
+        else -> stringResource(R.string.project_go_up)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MobileDesign.Soft.copy(alpha = 0.45f))
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .heightIn(min = 34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .testTag("project.dir.parent")
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onNavigateUp)
+                .padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                Icons.Rounded.ArrowUpward,
+                contentDescription = stringResource(R.string.project_go_up),
+                tint = MobileDesign.Accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = upLabel,
+                color = MobileDesign.Accent,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        if (mode == "files") {
+            Box(Modifier.width(1.dp).height(14.dp).background(MobileDesign.Line))
+            CompactBreadcrumbs(
+                directoryPath = directoryPath,
+                onOpenDirectory = onOpenDirectory,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+            if (truncated) {
+                Text(
+                    text = stringResource(R.string.project_truncated),
+                    color = MobileDesign.Muted,
+                    fontSize = 11.sp,
+                )
+            } else if (mode == "file" && fileFormat.badgeLabel != null) {
+                Text(
+                    text = fileFormat.badgeLabel.orEmpty(),
+                    color = MobileDesign.Muted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactBreadcrumbs(
+    directoryPath: String,
+    onOpenDirectory: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val segments = remember(directoryPath) { directoryPath.split('/').filter { it.isNotEmpty() } }
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.project_root),
+            color = if (segments.isEmpty()) MobileDesign.Ink else MobileDesign.Muted,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (segments.isEmpty()) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable { onOpenDirectory("") }
+                .padding(horizontal = 3.dp, vertical = 4.dp),
+        )
+        segments.forEachIndexed { index, segment ->
+            Text("/", color = MobileDesign.Muted.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
+            val target = segments.take(index + 1).joinToString("/")
+            val isCurrent = index == segments.lastIndex
+            Text(
+                text = segment,
+                color = if (isCurrent) MobileDesign.Ink else MobileDesign.Muted,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = !isCurrent) { onOpenDirectory(target) }
+                    .padding(horizontal = 3.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+/** Phone portrait: full-bleed directory browser, changes list, or file/diff content. */
 @Composable
 private fun CompactProjectBody(
     changes: List<ProjectChange>,
-    directoryPath: String,
     directoryEntries: List<ProjectFileEntry>,
     directoryTruncated: Boolean,
     selectedPath: String?,
     text: ProjectText?,
     loading: Boolean,
     mode: String,
+    rendered: Boolean,
     onSelect: (String) -> Unit,
     onOpenDirectory: (String) -> Unit,
-    onOpenParentDirectory: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        if (mode == "files") {
-            DirectoryBrowserBlock(
-                directoryPath = directoryPath,
-                entries = directoryEntries,
-                truncated = directoryTruncated,
-                selectedPath = selectedPath,
-                loading = loading,
-                onOpenDirectory = onOpenDirectory,
-                onOpenParentDirectory = onOpenParentDirectory,
-                onSelectFile = onSelect,
-            )
-        } else if (mode == "changes") {
-            if (changes.isEmpty()) {
-                if (!loading) {
-                    Text(
-                        stringResource(R.string.project_empty),
-                        color = MobileDesign.Muted,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = MobileDesign.PageInset, vertical = 12.dp),
-                    )
-                }
+    when (mode) {
+        "files" -> {
+            if (directoryEntries.isEmpty() && !loading) {
+                Text(
+                    stringResource(R.string.project_empty_files),
+                    color = MobileDesign.Muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 20.dp),
+                )
             } else {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    changes.forEach { change ->
-                        ChangeRow(
-                            change = change,
-                            selected = change.path == selectedPath,
-                            onClick = { onSelect(change.path) },
+                LazyColumn(Modifier.fillMaxSize()) {
+                    if (directoryTruncated) {
+                        item {
+                            Text(
+                                stringResource(R.string.project_truncated),
+                                color = MobileDesign.Muted,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    items(directoryEntries, key = { it.path }) { entry ->
+                        FileEntryRow(
+                            entry = entry,
+                            selected = entry.path == selectedPath,
+                            onClick = {
+                                if (entry.isDirectory) onOpenDirectory(entry.path) else onSelect(entry.path)
+                            },
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MobileDesign.Line.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(start = 42.dp),
                         )
                     }
                 }
             }
         }
-        when {
-            loading && text == null && (mode == "file" || mode == "diff") -> Box(
-                Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                WorkingIndicator()
+        "changes" -> {
+            if (changes.isEmpty() && !loading) {
+                Text(
+                    stringResource(R.string.project_empty),
+                    color = MobileDesign.Muted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 20.dp),
+                )
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(changes) { change ->
+                        ChangeRow(
+                            change = change,
+                            selected = change.path == selectedPath,
+                            onClick = { onSelect(change.path) },
+                        )
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MobileDesign.Line.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(start = 44.dp),
+                        )
+                    }
+                }
             }
-            text != null && text.text.isEmpty() -> Text(
-                stringResource(R.string.project_no_content),
-                color = MobileDesign.Muted,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = MobileDesign.PageInset, vertical = 12.dp),
-            )
-            text != null -> ProjectTextBlock(
+        }
+        else -> {
+            FileOrDiffContent(
                 text = text,
+                loading = loading,
                 isDiff = mode == "diff",
-                modifier = Modifier.fillMaxWidth().padding(horizontal = MobileDesign.PageInset, vertical = 12.dp),
+                rendered = rendered,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
 }
 
-/** Foldable and tablet: directory or changed-file list at a fixed width, content filling the rest. */
+/** Foldable and tablet: directory or changed-file list on the left, full-bleed content on the right. */
 @Composable
 private fun WideProjectBody(
     changes: List<ProjectChange>,
@@ -343,202 +740,200 @@ private fun WideProjectBody(
     text: ProjectText?,
     loading: Boolean,
     mode: String,
+    rendered: Boolean,
     onSelect: (String) -> Unit,
     onOpenDirectory: (String) -> Unit,
     onOpenParentDirectory: () -> Unit,
 ) {
     Row(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.width(LIST_WIDTH_DP.dp).fillMaxHeight(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
+        Column(Modifier.width(LIST_WIDTH_DP.dp).fillMaxHeight()) {
             if (mode == "files" || (mode == "file" && directoryEntries.isNotEmpty())) {
-                item {
-                    DirectoryBreadcrumbs(
-                        directoryPath = directoryPath,
-                        onOpenDirectory = onOpenDirectory,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                }
                 if (directoryPath.isNotEmpty()) {
-                    item {
-                        ParentDirectoryRow(onClick = onOpenParentDirectory)
-                    }
+                    ParentNavigationStrip(
+                        mode = "files",
+                        openedFrom = "files",
+                        directoryPath = directoryPath,
+                        activeFilePath = "",
+                        fileFormat = ProjectFileFormat.Plain,
+                        truncated = false,
+                        onNavigateUp = onOpenParentDirectory,
+                        onOpenDirectory = onOpenDirectory,
+                    )
+                    HorizontalDivider(thickness = 0.5.dp, color = MobileDesign.Line)
                 }
-                if (directoryEntries.isEmpty() && !loading) {
-                    item {
-                        Text(
-                            stringResource(R.string.project_empty_files),
-                            color = MobileDesign.Muted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                        )
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    if (directoryTruncated) {
+                        item {
+                            Text(
+                                stringResource(R.string.project_truncated),
+                                color = MobileDesign.Muted,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
-                } else {
-                    items(directoryEntries, key = { it.path }) { entry ->
-                        FileEntryRow(
-                            entry = entry,
-                            selected = entry.path == selectedPath,
-                            onClick = {
-                                if (entry.isDirectory) onOpenDirectory(entry.path) else onSelect(entry.path)
-                            },
-                        )
-                    }
-                }
-            } else if (changes.isEmpty()) {
-                if (!loading) {
-                    item {
-                        Text(
-                            stringResource(R.string.project_empty),
-                            color = MobileDesign.Muted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(horizontal = MobileDesign.PageInset, vertical = 8.dp),
-                        )
+                    if (directoryEntries.isEmpty() && !loading) {
+                        item {
+                            Text(
+                                stringResource(R.string.project_empty_files),
+                                color = MobileDesign.Muted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        items(directoryEntries, key = { it.path }) { entry ->
+                            FileEntryRow(
+                                entry = entry,
+                                selected = entry.path == selectedPath,
+                                onClick = {
+                                    if (entry.isDirectory) onOpenDirectory(entry.path) else onSelect(entry.path)
+                                },
+                            )
+                        }
                     }
                 }
             } else {
-                items(changes) { change ->
-                    ChangeRow(
-                        change = change,
-                        selected = change.path == selectedPath,
-                        onClick = { onSelect(change.path) },
-                    )
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    if (changes.isEmpty() && !loading) {
+                        item {
+                            Text(
+                                stringResource(R.string.project_empty),
+                                color = MobileDesign.Muted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        items(changes) { change ->
+                            ChangeRow(
+                                change = change,
+                                selected = change.path == selectedPath,
+                                onClick = { onSelect(change.path) },
+                            )
+                        }
+                    }
                 }
             }
         }
         Box(Modifier.width(1.dp).fillMaxHeight().background(MobileDesign.Line))
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            when {
-                loading && text == null && (mode == "file" || mode == "diff") -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    WorkingIndicator()
-                }
-                text != null && text.text.isEmpty() -> Text(
-                    stringResource(R.string.project_no_content),
-                    color = MobileDesign.Muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = MobileDesign.PageInset, vertical = 12.dp),
-                )
-                text != null -> Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = MobileDesign.PageInset, vertical = 12.dp),
-                ) {
-                    ProjectTextBlock(text = text, isDiff = mode == "diff")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DirectoryBrowserBlock(
-    directoryPath: String,
-    entries: List<ProjectFileEntry>,
-    truncated: Boolean,
-    selectedPath: String?,
-    loading: Boolean,
-    onOpenDirectory: (String) -> Unit,
-    onOpenParentDirectory: () -> Unit,
-    onSelectFile: (String) -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        DirectoryBreadcrumbs(
-            directoryPath = directoryPath,
-            onOpenDirectory = onOpenDirectory,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+        FileOrDiffContent(
+            text = text,
+            loading = loading,
+            isDiff = mode == "diff",
+            rendered = rendered,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
         )
-        if (directoryPath.isNotEmpty()) {
-            ParentDirectoryRow(onClick = onOpenParentDirectory)
-        }
-        if (truncated) {
-            Text(
-                stringResource(R.string.project_truncated),
-                color = MobileDesign.Muted,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
-        if (entries.isEmpty() && !loading) {
-            Text(
-                stringResource(R.string.project_empty_files),
-                color = MobileDesign.Muted,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
-            )
-        } else {
-            entries.forEach { entry ->
-                FileEntryRow(
-                    entry = entry,
-                    selected = entry.path == selectedPath,
-                    onClick = {
-                        if (entry.isDirectory) onOpenDirectory(entry.path) else onSelectFile(entry.path)
-                    },
-                )
-            }
-        }
     }
 }
 
 @Composable
-private fun DirectoryBreadcrumbs(
-    directoryPath: String,
-    onOpenDirectory: (String) -> Unit,
+private fun FileOrDiffContent(
+    text: ProjectText?,
+    loading: Boolean,
+    isDiff: Boolean,
+    rendered: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val segments = remember(directoryPath) { directoryPath.split('/').filter { it.isNotEmpty() } }
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val rootSelected = segments.isEmpty()
-        Text(
-            text = stringResource(R.string.project_root),
-            color = if (rootSelected) MobileDesign.Accent else MobileDesign.Muted,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (rootSelected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(MobileDesign.Soft)
-                .clickable { onOpenDirectory("") }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        )
-        segments.forEachIndexed { index, segment ->
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MobileDesign.Muted, modifier = Modifier.size(14.dp))
-            val target = segments.take(index + 1).joinToString("/")
-            val isCurrent = index == segments.lastIndex
-            Text(
-                text = segment,
-                color = if (isCurrent) MobileDesign.Accent else MobileDesign.Muted,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MobileDesign.Soft)
-                    .clickable { onOpenDirectory(target) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-            )
+    when {
+        loading && text == null -> Box(modifier, contentAlignment = Alignment.Center) {
+            WorkingIndicator()
         }
-    }
-}
+        text == null -> Box(modifier)
+        text.text.isEmpty() -> Text(
+            stringResource(R.string.project_no_content),
+            color = MobileDesign.Muted,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = modifier.padding(horizontal = 14.dp, vertical = 20.dp),
+        )
+        else -> {
+            val format = remember(text.path, isDiff) {
+                if (isDiff) ProjectFileFormat.Plain else ProjectFileFormat.detectPath(text.path)
+            }
+            if (rendered && format == ProjectFileFormat.Markdown) {
+                Column(
+                    modifier = modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("project.markdown"),
+                ) {
+                    MarkdownText(text = text.text, selectable = true)
+                    if (text.truncated) {
+                        Text(
+                            stringResource(R.string.project_truncated),
+                            color = MobileDesign.Muted,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                }
+            } else {
+                val dark = isSystemInDarkTheme()
+                val lines = remember(text.text, format, rendered, dark) {
+                    CodeSyntaxHighlighter.highlightLines(
+                        source = text.text,
+                        format = format,
+                        darkTheme = dark,
+                        highlighted = rendered && format.isCodeLanguage,
+                    )
+                }
+                val digits = remember(lines.size) { maxOf(2, maxOf(1, lines.size).toString().length) }
+                val gutterWidth = remember(digits) { (digits * 7 + 8).dp }
 
-@Composable
-private fun ParentDirectoryRow(onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("project.dir.parent")
-            .heightIn(min = MobileDesign.Control)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(Icons.Rounded.Folder, contentDescription = null, tint = MobileDesign.Muted, modifier = Modifier.size(18.dp))
-        Text("..", color = MobileDesign.Muted, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                SelectionContainer(modifier = modifier.testTag("project.file")) {
+                    LazyColumn(Modifier.fillMaxSize()) {
+                        if (isDiff && text.truncated) {
+                            item {
+                                Text(
+                                    stringResource(R.string.project_truncated),
+                                    color = MobileDesign.Muted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                        itemsIndexed(lines) { index, line ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    color = MobileDesign.Muted.copy(alpha = 0.8f),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 18.sp,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .width(gutterWidth + 14.dp)
+                                        .padding(start = 6.dp, end = 8.dp, top = 1.dp, bottom = 1.dp),
+                                )
+                                Box(
+                                    Modifier
+                                        .width(0.5.dp)
+                                        .fillMaxHeight()
+                                        .background(MobileDesign.Line.copy(alpha = 0.7f)),
+                                )
+                                Text(
+                                    text = if (line.isEmpty()) androidx.compose.ui.text.AnnotatedString(" ") else line,
+                                    color = MobileDesign.Ink,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 18.sp,
+                                    softWrap = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 8.dp, end = 10.dp, top = 1.dp, bottom = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -549,11 +944,10 @@ private fun FileEntryRow(entry: ProjectFileEntry, selected: Boolean, onClick: ()
         modifier = Modifier
             .fillMaxWidth()
             .testTag("project.entry." + entry.path)
-            .heightIn(min = MobileDesign.Control)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 44.dp)
             .background(if (selected) MobileDesign.AccentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -583,9 +977,9 @@ private fun FileEntryRow(entry: ProjectFileEntry, selected: Boolean, onClick: ()
                 fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(MobileDesign.AccentSoft)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
             )
         }
         entry.size?.let { size ->
@@ -596,7 +990,7 @@ private fun FileEntryRow(entry: ProjectFileEntry, selected: Boolean, onClick: ()
                 fontSize = 11.sp,
             )
         }
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MobileDesign.Muted, modifier = Modifier.size(16.dp))
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MobileDesign.Muted.copy(alpha = 0.6f), modifier = Modifier.size(15.dp))
     }
 }
 
@@ -606,13 +1000,12 @@ private fun ChangeRow(change: ProjectChange, selected: Boolean, onClick: () -> U
         modifier = modifier
             .fillMaxWidth()
             .testTag("project.change." + change.path)
-            .heightIn(min = MobileDesign.Control)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 44.dp)
             .background(if (selected) MobileDesign.AccentSoft else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             text = change.status,
@@ -623,9 +1016,9 @@ private fun ChangeRow(change: ProjectChange, selected: Boolean, onClick: () -> U
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(MobileDesign.Code)
-                .padding(horizontal = 5.dp, vertical = 3.dp),
+                .clip(RoundedCornerShape(4.dp))
+                .background(MobileDesign.Soft)
+                .padding(horizontal = 5.dp, vertical = 2.dp),
         )
         Column(Modifier.weight(1f)) {
             Text(
@@ -639,7 +1032,7 @@ private fun ChangeRow(change: ProjectChange, selected: Boolean, onClick: () -> U
                 Text(
                     text = old + " → " + change.path,
                     color = MobileDesign.Muted,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -648,122 +1041,9 @@ private fun ChangeRow(change: ProjectChange, selected: Boolean, onClick: () -> U
         Icon(
             Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = MobileDesign.Muted,
-            modifier = Modifier.size(16.dp),
+            tint = MobileDesign.Muted.copy(alpha = 0.6f),
+            modifier = Modifier.size(15.dp),
         )
-    }
-}
-
-/** Displays a project file (rendered Markdown, highlighted Python/JS/TS, or raw source with line numbers) or a diff. */
-@Composable
-private fun ProjectTextBlock(text: ProjectText, isDiff: Boolean = false, modifier: Modifier = Modifier) {
-    val format = remember(text.path, isDiff) {
-        if (isDiff) ProjectFileFormat.Plain else ProjectFileFormat.detectPath(text.path)
-    }
-    var rendered by remember(text.path, isDiff) { mutableStateOf(format.supportsRenderedView) }
-    val dark = isSystemInDarkTheme()
-
-    Column(modifier) {
-        if (!isDiff && format.supportsRenderedView) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                format.badgeLabel?.let { badge ->
-                    Text(
-                        text = badge,
-                        color = MobileDesign.Accent,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MobileDesign.AccentSoft)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                ModeChoice(stringResource(R.string.project_view_rendered), rendered, "project.view.rendered") { rendered = true }
-                ModeChoice(stringResource(R.string.project_view_source), !rendered, "project.view.source") { rendered = false }
-            }
-        }
-
-        if (rendered && format == ProjectFileFormat.Markdown) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("project.markdown")
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MobileDesign.Soft.copy(alpha = 0.55f))
-                    .padding(16.dp),
-            ) {
-                MarkdownText(text = text.text, selectable = true)
-            }
-        } else {
-            val linesCount = remember(text.text) { maxOf(1, text.text.count { it == '\n' } + 1) }
-            val lineNumbers = remember(linesCount) { (1..linesCount).joinToString("\n") }
-            val digits = remember(linesCount) { maxOf(2, linesCount.toString().length) }
-            val annotated = remember(text.text, format, rendered, dark) {
-                if (rendered && format.isCodeLanguage) {
-                    CodeSyntaxHighlighter.highlight(text.text, format, dark)
-                } else {
-                    null
-                }
-            }
-            val horizontal = rememberScrollState()
-            LaunchedEffect(text.path) { horizontal.scrollTo(0) }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MobileDesign.Code)
-                    .padding(14.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = lineNumbers,
-                    color = MobileDesign.Muted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.width((digits * 8 + 4).dp),
-                )
-                SelectionContainer(modifier = Modifier.weight(1f).testTag("project.file")) {
-                    if (annotated != null) {
-                        Text(
-                            text = annotated,
-                            color = MobileDesign.Ink,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            maxLines = Int.MAX_VALUE,
-                            softWrap = true,
-                        )
-                    } else {
-                        Text(
-                            text = text.text,
-                            color = MobileDesign.Ink,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            maxLines = Int.MAX_VALUE,
-                            softWrap = true,
-                        )
-                    }
-                }
-            }
-        }
-
-        if (text.truncated) {
-            Text(
-                stringResource(R.string.project_truncated),
-                color = MobileDesign.Muted,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
     }
 }
 

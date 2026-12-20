@@ -185,6 +185,9 @@
 "project.view_mode" = "显示方式";
 "project.view_rendered" = "渲染";
 "project.view_source" = "源码";
+"project.changes_short" = "改动";
+"project.go_up" = "返回上级";
+"project.open_path" = "打开路径";
 "chat.attachment" = "附件";
 "chat.image_metadata" = "仅显示附件信息，请在 Mac 上查看图片。";
 "chat.exit_code" = "退出码：%ld";

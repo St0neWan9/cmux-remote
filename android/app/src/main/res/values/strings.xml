@@ -327,6 +327,9 @@
     <string name="project_empty_files">No shareable files in this folder.</string>
     <string name="project_view_rendered">Rendered</string>
     <string name="project_view_source">Source</string>
+    <string name="project_changes_short">Changes</string>
+    <string name="project_go_up">Up</string>
+    <string name="project_open_path">Open path</string>
     <string name="chat_tool_failed">Tool failed</string>
     <string name="chat_history_clipped">This conversation is long; earlier messages are not shown.</string>
     <string name="chat_stop_requested">Stop request sent</string>

@@ -28,7 +28,7 @@ struct ConversationView: View {
     /// A message opened on its own page to select part of it.
     @State private var selecting: SelectTextPage.Request?
     @State private var showProject = false
-    @State private var selectedFile = ""
+    @State private var ownedProjectModel: ProjectModel?
     @State private var showFeed = false
     @State private var showTiming = false
     @State private var showTerminalMirror = false
@@ -60,14 +60,31 @@ struct ConversationView: View {
     /// The stretch of the timeline laid out: the newest rows, grown a page at a time as the reader reads back.
     @State private var window = TimelineWindow()
     private let hostName: String
+    private let sharedProjectModel: ProjectModel?
     /// The Mac's link as the list shows it, and the retry that goes with it. Read from the list's own state, so the
     /// page never says "reconnecting" for a Mac the list has just shown as connected. Without them (previews and
     /// fixtures) the page follows its client directly.
     private let sharedLinkState: (() -> LinkState?)?
     private let sharedRetry: (() async -> Void)?
-    init(model: ConversationModel, hostName: String = "", linkState: (() -> LinkState?)? = nil, retryLink: (() async -> Void)? = nil) {
+    init(model: ConversationModel, hostName: String = "", projectModel: ProjectModel? = nil, linkState: (() -> LinkState?)? = nil, retryLink: (() async -> Void)? = nil) {
         _model = State(initialValue: model); self.hostName = hostName
+        sharedProjectModel = projectModel
         sharedLinkState = linkState; sharedRetry = retryLink
+    }
+    private func resolvedProjectModel() -> ProjectModel {
+        if let sharedProjectModel { return sharedProjectModel }
+        if let ownedProjectModel { return ownedProjectModel }
+        let created = ProjectModel(session: model.session, client: model.client)
+        ownedProjectModel = created
+        return created
+    }
+    private func openProject(filePath: String? = nil) {
+        let project = resolvedProjectModel()
+        if let filePath, !filePath.isEmpty {
+            project.resumeReads()
+            Task { await project.openFile(filePath, from: .files) }
+        }
+        showProject = true
     }
     /// The page may be behind: back from another app before its first read lands, or its link dialing. Said quietly
     /// on the composer's status line, where a running turn shows its time; a pill at the top read as "cannot connect".
@@ -230,7 +247,7 @@ struct ConversationView: View {
             Button(String(localized: "operation.release")) { Task { await model.acknowledgePendingSend() } }
             Button(String(localized: "pair.cancel"), role: .cancel) {}
         } message: { Text(String(localized: "operation.inspect_note")) }
-        .navigationDestination(isPresented: $showProject) { ProjectView(session: model.session, client: model.client, initialPath: selectedFile) }
+        .navigationDestination(isPresented: $showProject) { ProjectView(model: resolvedProjectModel()) }
         .navigationDestination(isPresented: $showFeed) { FeedView(client: model.client) }
         .navigationDestination(isPresented: Binding(get: { selectedImage != nil }, set: { if !$0 { selectedImage = nil } })) {
             if let reference = selectedImage { HistoricalImageView(reference: reference, sessionID: model.session.id, client: model.client) }
@@ -362,10 +379,10 @@ struct ConversationView: View {
             } else if let response = firstResponse[item.id], let seconds = response.durationSeconds {
                 ResponseRunLabel(seconds: seconds, recorded: response.recordedDuration)
             }
-            if item.isActivity { ActivityGroupView(item: item, projectRoot: model.session.cwd, openFile: model.client.allows(.projectRead) ? { selectedFile = $0; showProject = true } : nil, images: images, openImage: { selectedImage = $0 }, openDetail: openToolDetail, sessionID: model.session.id, client: model.client, generation: model.historyGeneration, isLatest: item.id == model.timelineItems.last?.id) }
+            if item.isActivity { ActivityGroupView(item: item, projectRoot: model.session.cwd, openFile: model.client.allows(.projectRead) ? { openProject(filePath: $0) } : nil, images: images, openImage: { selectedImage = $0 }, openDetail: openToolDetail, sessionID: model.session.id, client: model.client, generation: model.historyGeneration, isLatest: item.id == model.timelineItems.last?.id) }
             else {
                 let prompt = item.first.kind.questionPrompt
-                MessageRow(message: item.first, projectRoot: model.session.cwd, openFile: model.client.allows(.projectRead) ? { selectedFile = $0; showProject = true } : nil, images: images, openImage: { selectedImage = $0 }, openDetail: openToolDetail,
+                MessageRow(message: item.first, projectRoot: model.session.cwd, openFile: model.client.allows(.projectRead) ? { openProject(filePath: $0) } : nil, images: images, openImage: { selectedImage = $0 }, openDetail: openToolDetail,
                            pendingQuestion: prompt.flatMap { model.pendingQuestions[$0] }, questionsVerified: model.questionsVerified,
                            answering: model.answeringQuestion,
                            answerQuestion: model.client.canReplyFeed ? { answers in Task { await model.answer(prompt: prompt ?? "", selections: answers) } } : nil,
@@ -604,7 +621,7 @@ struct ConversationView: View {
                      images: model.imageDraft.images, removeImage: model.imageDraft.remove,
                      send: { Task { await model.send() } }, stop: { Task { await model.interrupt() } },
                      canReadProject: model.client.allows(.projectRead), canReadFeed: model.client.allows(.feedRead),
-                     showProject: { selectedFile = ""; showProject = true }, showFeed: { showFeed = true },
+                     showProject: { openProject() }, showFeed: { showFeed = true },
                      hasImages: !model.imageDraft.images.isEmpty,
                      sendBlocked: model.recoveryBlocked || model.imageDraft.loading || model.speech.active,
                      showPhotos: { showPhotos() },
@@ -679,7 +696,7 @@ struct ConversationView: View {
                     Button { renameDraft = model.shownTitle; showRename = true } label: { Label(String(localized: "chat.rename"), systemImage: "pencil") }.accessibilityIdentifier("chat.rename")
                 }
                 Button { showTiming = true } label: { Label(String(localized: "chat.timing"), systemImage: "clock") }.accessibilityIdentifier("chat.timing")
-                if model.client.allows(.projectRead) { Button { selectedFile = ""; showProject = true } label: { Label(String(localized: "project.title"), systemImage: "doc.text.magnifyingglass") }.accessibilityIdentifier("chat.project") }
+                if model.client.allows(.projectRead) { Button { openProject() } label: { Label(String(localized: "project.title"), systemImage: "doc.text.magnifyingglass") }.accessibilityIdentifier("chat.project") }
                 if model.client.allows(.feedRead) { Button { showFeed = true } label: { Label(String(localized: "feed.title"), systemImage: "checkmark.bubble") }.accessibilityIdentifier("chat.feed") }
                 Button { Task { await reconnect() } } label: { Label(String(localized: "chat.refresh"), systemImage: "arrow.clockwise") }
                 if model.canSend {

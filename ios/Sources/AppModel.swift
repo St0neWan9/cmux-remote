@@ -72,6 +72,7 @@ final class AppModel {
     private let directory: @Sendable (String) async throws -> [SignedValue<EnrollmentBootstrap>]
     private var enrollmentTask: Task<Void, Never>?
     @ObservationIgnored private var conversationModels: [String: ConversationModel] = [:]
+    @ObservationIgnored private var projectModels: [String: ProjectModel] = [:]
     @ObservationIgnored private let runningSync = RunningSessionSync()
     @ObservationIgnored private var followingSessions = false
     private var restored = false
@@ -493,11 +494,21 @@ final class AppModel {
         conversationModels[key] = model
         return model
     }
+    /// Keeps one project browser model per session so returning from a conversation resumes the open file or folder.
+    func project(session: SessionDescriptor, client: RemoteClient) -> ProjectModel {
+        let key = client.operationRecoveryScope + ":" + session.id
+        if let existing = projectModels[key] { return existing }
+        if projectModels.count >= 24 { projectModels.removeAll() }
+        let model = ProjectModel(session: session, client: client)
+        projectModels[key] = model
+        return model
+    }
     /// Removes one Mac from this phone only; the Mac owner revokes the device separately.
     func remove(hostID: String) {
         guard let index = links.firstIndex(where: { $0.id == hostID }) else { return }
         let removed = links.remove(at: index), scope = removed.client.operationRecoveryScope + ":"
         for (key, model) in conversationModels where key.hasPrefix(scope) { model.suspendReads(); model.speech.cancel(); conversationModels[key] = nil }
+        for (key, model) in projectModels where key.hasPrefix(scope) { model.suspendReads(); projectModels[key] = nil }
         removed.client.close(); perHost[hostID] = nil; hostErrors[hostID] = nil; pending[hostID] = nil; refreshGeneration = UUID(); loading = false
         // A removed Mac's conversations are unreadable; their stored copies go with it.
         Task { await conversations.remove(scope: removed.client.operationRecoveryScope) }

@@ -87,6 +87,10 @@ private actor DeferredProjectRead {
     }
     func finish() { continuation?.resume(returning: TextFileSnapshot(path: "old", text: "Old content", truncated: false)); continuation = nil }
 }
+private actor ProjectReadCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
 private actor FeedModelFixture {
     var calls = 0
     var observedBody: JSONValue?
@@ -269,6 +273,36 @@ private actor DeferredToolPage {
         if !deniedFile.content.isEmpty || deniedFile.truncated || deniedFile.error == nil || deniedFile.busy {
             failures.append("A denied file read left earlier content available for copying or sharing under another path")
         }
+        let navCounter = ProjectReadCounter()
+        let navProject = ProjectModel(
+            read: { _, query in
+                await navCounter.increment()
+                return TextFileSnapshot(path: query["path"] ?? "", text: "print(1)\n", truncated: false)
+            },
+            list: { [ProjectChange(status: " M", path: "Sources/App/main.py")] },
+            listFiles: { path in
+                await navCounter.increment()
+                return ProjectDirectorySnapshot(path: path, entries: [ProjectFileEntry(name: "main.py", path: path.isEmpty ? "main.py" : "\(path)/main.py", isDirectory: false, size: 9)], truncated: false)
+            }
+        )
+        await navProject.openFile("Sources/App/main.py", from: .files)
+        let readsAfterOpen = await navCounter.count
+        await navProject.loadIfNeeded()
+        let readsAfterReload = await navCounter.count
+        if navProject.directoryPath != "Sources/App" || !navProject.canNavigateUp || readsAfterReload != readsAfterOpen {
+            failures.append("ProjectModel failed to preserve open file or derive its parent folder")
+        }
+        await navProject.navigateUp()
+        if navProject.resource != .files || navProject.directoryPath != "Sources/App" {
+            failures.append("Navigating up from a file did not open its containing folder")
+        }
+        await navProject.navigateUp()
+        if navProject.directoryPath != "Sources" { failures.append("Navigating up from a nested folder did not open its parent") }
+        await navProject.navigateUp()
+        if !navProject.directoryPath.isEmpty || navProject.canNavigateUp { failures.append("Navigating up did not reach the project root") }
+        await navProject.openFile("Sources/App/main.py", from: .changes)
+        await navProject.navigateUp()
+        if navProject.resource != .changes { failures.append("Navigating up from a file opened from Changes did not return to Changes") }
         let feedFixture = FeedModelFixture()
         let feed = FeedModel(fetch: { await feedFixture.load() }, send: { _, body in try await feedFixture.send(body) })
         await feed.refresh()

@@ -31,4 +31,18 @@ class CodeSyntaxHighlighterTest {
         assertTrue(tsTokens.any { it.kind == CodeSyntaxHighlighter.TokenKind.Type && ts.substring(it.start, it.end) == "number" })
         assertTrue(tsTokens.any { it.kind == CodeSyntaxHighlighter.TokenKind.StringLiteral && ts.substring(it.start, it.end) == "`n=1`" })
     }
+
+    @Test
+    fun highlightLinesPreservesMultilineTokensAcrossLineBreaks() {
+        val py = "x = \"\"\"line1\nline2\"\"\"\ndef ok():\n    pass"
+        val lines = CodeSyntaxHighlighter.highlightLines(py, ProjectFileFormat.Python, darkTheme = false, highlighted = true)
+        assertEquals(4, lines.size)
+        assertEquals("x = \"\"\"line1", lines[0].text)
+        assertEquals("line2\"\"\"", lines[1].text)
+        assertTrue(lines[1].spanStyles.isNotEmpty())
+        assertTrue(lines[2].spanStyles.isNotEmpty())
+
+        val plain = CodeSyntaxHighlighter.highlightLines("a\n\nb", ProjectFileFormat.Plain, darkTheme = false, highlighted = false)
+        assertEquals(listOf("a", "", "b"), plain.map { it.text })
+    }
 }

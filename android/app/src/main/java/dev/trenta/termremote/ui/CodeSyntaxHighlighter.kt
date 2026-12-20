@@ -196,6 +196,47 @@ object CodeSyntaxHighlighter {
         }
     }
 
+    /** Tokenizes once across the full file so multi-line strings/comments stay intact, then slices per line. */
+    fun highlightLines(
+        source: String,
+        format: ProjectFileFormat,
+        darkTheme: Boolean,
+        highlighted: Boolean,
+    ): List<AnnotatedString> {
+        if (!highlighted || !format.isCodeLanguage) {
+            return source.split('\n').map { AnnotatedString(it) }
+        }
+        val tokens = tokenize(source, format)
+        val lines = ArrayList<AnnotatedString>()
+        var builder = AnnotatedString.Builder()
+        for (token in tokens) {
+            val style = spanStyle(token.kind, darkTheme)
+            var cursor = token.start
+            while (cursor < token.end) {
+                val nl = source.indexOf('\n', cursor)
+                if (nl >= 0 && nl < token.end) {
+                    if (cursor < nl) {
+                        val segment = source.substring(cursor, nl)
+                        if (style != null) builder.pushStyle(style)
+                        builder.append(segment)
+                        if (style != null) builder.pop()
+                    }
+                    lines.add(builder.toAnnotatedString())
+                    builder = AnnotatedString.Builder()
+                    cursor = nl + 1
+                } else {
+                    val segment = source.substring(cursor, token.end)
+                    if (style != null) builder.pushStyle(style)
+                    builder.append(segment)
+                    if (style != null) builder.pop()
+                    break
+                }
+            }
+        }
+        lines.add(builder.toAnnotatedString())
+        return lines
+    }
+
     private fun spanStyle(kind: TokenKind, dark: Boolean): SpanStyle? = when (kind) {
         TokenKind.Plain -> null
         TokenKind.Keyword -> SpanStyle(
