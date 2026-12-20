@@ -156,14 +156,54 @@ class ProjectReaderTest {
         reader.changes("a/b c")
         reader.diff("a/b c", "src/App.kt")
         reader.file("a/b c", "src/App.kt")
+        reader.files("a/b c", "src")
 
         assertEquals(
             listOf(
                 "/v2/sessions/a%2Fb%20c/changes",
                 "/v2/sessions/a%2Fb%20c/diff",
                 "/v2/sessions/a%2Fb%20c/file",
+                "/v2/sessions/a%2Fb%20c/files",
             ),
             calls.map { it.path },
         )
+    }
+
+    @Test
+    fun filesDecodesDirectoryEntriesAndOmitsBlankPathQuery() = runTest {
+        val reader = makeReader(
+            jsonObjectOf(
+                "path" to jsonString("src"),
+                "truncated" to jsonBool(false),
+                "entries" to kotlinx.serialization.json.JsonArray(
+                    listOf(
+                        jsonObjectOf(
+                            "name" to jsonString("components"),
+                            "path" to jsonString("src/components"),
+                            "isDirectory" to jsonBool(true),
+                        ),
+                        jsonObjectOf(
+                            "name" to jsonString("index.ts"),
+                            "path" to jsonString("src/index.ts"),
+                            "isDirectory" to jsonBool(false),
+                            "size" to JsonPrimitive(512),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val dir = reader.files("session-1", "src")
+
+        assertEquals("src", dir.path)
+        assertEquals(false, dir.truncated)
+        assertEquals(
+            listOf(
+                ProjectFileEntry(name = "components", path = "src/components", isDirectory = true, size = null),
+                ProjectFileEntry(name = "index.ts", path = "src/index.ts", isDirectory = false, size = 512),
+            ),
+            dir.entries,
+        )
+        assertEquals(mapOf("path" to "src"), calls.single().query)
     }
 }

@@ -5,6 +5,7 @@ import dev.trenta.termremote.protocol.array
 import dev.trenta.termremote.protocol.asObject
 import dev.trenta.termremote.protocol.asString
 import dev.trenta.termremote.protocol.bool
+import dev.trenta.termremote.protocol.int
 import dev.trenta.termremote.protocol.string
 import kotlinx.serialization.json.JsonElement
 import java.net.URLEncoder
@@ -22,6 +23,28 @@ class ProjectReader(
     suspend fun diff(sessionID: String, path: String): ProjectText = text(sessionID, "diff", path)
 
     suspend fun file(sessionID: String, path: String): ProjectText = text(sessionID, "file", path)
+
+    suspend fun files(sessionID: String, path: String = ""): ProjectDirectory {
+        val query = if (path.isBlank()) emptyMap() else mapOf("path" to path)
+        val value = call("GET", "/v2/sessions/${segment(sessionID)}/files", query, null)
+        val object_ = value.asObject() ?: throw ProtocolException("invalid_response", "The directory listing is not an object.")
+        val entries = object_.array("entries")?.mapNotNull { row ->
+            val obj = row.asObject() ?: return@mapNotNull null
+            val name = obj.string("name") ?: return@mapNotNull null
+            val entryPath = obj.string("path") ?: return@mapNotNull null
+            ProjectFileEntry(
+                name = name,
+                path = entryPath,
+                isDirectory = obj.bool("isDirectory") ?: false,
+                size = obj.int("size"),
+            )
+        } ?: emptyList()
+        return ProjectDirectory(
+            path = object_.string("path") ?: path,
+            entries = entries,
+            truncated = object_.bool("truncated") ?: false,
+        )
+    }
 
     private suspend fun text(sessionID: String, resource: String, path: String): ProjectText {
         // An empty path means the whole repository's diff; sending it would scope to a file named "".
@@ -78,3 +101,16 @@ data class ProjectChange(
     val oldPath: String? = null,
 )
 data class ProjectText(val path: String, val text: String, val truncated: Boolean)
+
+data class ProjectFileEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val size: Int? = null,
+)
+
+data class ProjectDirectory(
+    val path: String,
+    val entries: List<ProjectFileEntry>,
+    val truncated: Boolean,
+)

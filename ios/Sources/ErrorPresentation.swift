@@ -53,7 +53,7 @@ struct ErrorPresentation {
         case "request_expired": return String(localized: "error.expired")
         case "launch_unsupported": return String(localized: "error.launch_unsupported")
         case "prompt_required": return String(localized: "error.prompt_required")
-        case "directory_forbidden", "directory_missing": return String(localized: "error.directory")
+        case "directory_forbidden", "directory_missing", "directory_unreadable": return String(localized: "error.directory")
         case "invalid_model": return String(localized: "error.invalid_model")
         case "model_unavailable": return String(localized: "error.model_unavailable")
         case "model_switch_failed": return String(localized: "error.model_switch_failed")

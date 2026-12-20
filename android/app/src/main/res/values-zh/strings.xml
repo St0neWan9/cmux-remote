@@ -322,6 +322,11 @@
     <string name="project_changed_files">改动列表</string>
     <string name="project_no_content">没有可显示的内容。</string>
     <string name="project_truncated">已截断</string>
+    <string name="project_files">文件</string>
+    <string name="project_root">根目录</string>
+    <string name="project_empty_files">当前目录暂无可查看的文件。</string>
+    <string name="project_view_rendered">渲染</string>
+    <string name="project_view_source">源码</string>
     <string name="chat_tool_failed">工具执行失败</string>
     <string name="chat_history_clipped">这段会话太长，更早的消息没有显示。</string>
     <string name="chat_stop_requested">停止请求已发送</string>

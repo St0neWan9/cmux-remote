@@ -230,7 +230,7 @@ public struct BridgeRouter: Sendable {
                                                                discovered: client != nil, access: access))
             } else if path.count == 4, path[0...1] == ["v1", "sessions"], path[3] != "archive" {
                 let id = path[2]
-                let capability: ClientCapability = method == "POST" ? .conversationControl : (["changes", "diff", "file"].contains(path[3]) ? .projectRead : .conversationRead)
+                let capability: ClientCapability = method == "POST" ? .conversationControl : (["changes", "diff", "file", "files"].contains(path[3]) ? .projectRead : .conversationRead)
                 if method == "POST" {
                     try await require(client, capability)
                 } else if let client {
@@ -264,6 +264,7 @@ public struct BridgeRouter: Sendable {
                 case ("GET", "preview"): data = try encode(await service.preview(id: id, discovered: client != nil, access: access))
                 case ("GET", "changes"): data = try encode(await service.changes(id: id, discovered: client != nil, access: access))
                 case ("GET", "diff"): data = try encode(await service.diff(id: id, path: query["path"], discovered: client != nil, access: access))
+                case ("GET", "files"): data = try encode(await service.files(id: id, path: query["path"] ?? "", discovered: client != nil, access: access))
                 case ("GET", "file"):
                     guard let relative = query["path"] else { throw BridgeError("invalid_input", "A relative file path is required.") }
                     data = try encode(await service.file(id: id, path: relative, discovered: client != nil, access: access))

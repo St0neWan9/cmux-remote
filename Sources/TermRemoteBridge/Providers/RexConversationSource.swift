@@ -149,6 +149,11 @@ public actor RexConversationSource {
         return result
     }
 
+    /// Whether this Rex source runs on the same local machine as the Bridge (allowing local project file reads).
+    public var isLocalHost: Bool {
+        get async { await provider.localHost }
+    }
+
     public func entry(_ id: String, discovered: Bool = false) async throws -> Entry {
         if discovered, let cached = entries[id] { return cached }
         _ = try await rows()

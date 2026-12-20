@@ -1152,9 +1152,17 @@ public actor SessionService {
         catch { journal?.uncertain(id: operation); throw mutationError(error) }
     }
 
+    public func files(id: String, path: String = "", discovered: Bool = false, access: SessionAccess? = nil) async throws -> ProjectDirectorySnapshot {
+        let record = try await authorizedRecord(id, capability: .projectRead, discovered: discovered, access: access)
+        try await requireLocalProjectAccess(record)
+        let cwd = try projectRoot(record)
+        let snapshot = try files.list(root: cwd, relativePath: path)
+        try await recheck(record, capability: .projectRead, access: access)
+        return snapshot
+    }
     public func file(id: String, path: String, discovered: Bool = false, access: SessionAccess? = nil) async throws -> TextFileSnapshot {
         let record = try await authorizedRecord(id, capability: .projectRead, discovered: discovered, access: access)
-        if record.source == "rex" { throw BridgeError("unsupported", "Rex project files are not exposed by the Bridge yet.", status: 422) }
+        try await requireLocalProjectAccess(record)
         guard let cwd = record.descriptor.cwd else { throw BridgeError("project_unavailable", "This conversation has no project directory.", status: 404) }
         let file = try files.resolve(root: cwd, relativePath: path)
         let data = try Data(contentsOf: file)
@@ -1164,7 +1172,7 @@ public actor SessionService {
     }
     public func changes(id: String, discovered: Bool = false, access: SessionAccess? = nil) async throws -> JSONValue {
         let record = try await authorizedRecord(id, capability: .projectRead, discovered: discovered, access: access)
-        if record.source == "rex" { throw BridgeError("unsupported", "Rex project changes are not exposed by the Bridge yet.", status: 422) }
+        try await requireLocalProjectAccess(record)
         let cwd = try projectRoot(record)
         let output = try await GitReader().run(directory: cwd, arguments: ["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
         try await recheck(record, capability: .projectRead, access: access)
@@ -1172,7 +1180,7 @@ public actor SessionService {
     }
     public func diff(id: String, path: String?, discovered: Bool = false, access: SessionAccess? = nil) async throws -> TextFileSnapshot {
         let record = try await authorizedRecord(id, capability: .projectRead, discovered: discovered, access: access)
-        if record.source == "rex" { throw BridgeError("unsupported", "Rex project diffs are not exposed by the Bridge yet.", status: 422) }
+        try await requireLocalProjectAccess(record)
         let cwd = try projectRoot(record)
         let listed = try await GitReader().run(directory: cwd, arguments: ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "HEAD", "--"])
         let changed = listed.split(separator: "\0").map(String.init)
@@ -1193,6 +1201,12 @@ public actor SessionService {
         let text = try await GitReader().run(directory: cwd, arguments: arguments)
         try await recheck(record, capability: .projectRead, access: access)
         return TextFileSnapshot(path: path ?? "", text: text, truncated: false)
+    }
+
+    private func requireLocalProjectAccess(_ record: Record) async throws {
+        if record.source == "rex", await rex?.isLocalHost != true {
+            throw BridgeError("unsupported", "Remote Rex project files are not exposed by the Bridge.", status: 422)
+        }
     }
 
     private func projectRoot(_ record: Record) throws -> String {

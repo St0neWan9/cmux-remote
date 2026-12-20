@@ -100,12 +100,15 @@ data class SelectTextRequest(val title: String, val text: String, val monospaced
 /** The project page of one conversation. */
 data class ProjectUi(
     val changes: List<dev.trenta.termremote.data.ProjectChange> = emptyList(),
+    val directoryPath: String = "",
+    val directoryEntries: List<dev.trenta.termremote.data.ProjectFileEntry> = emptyList(),
+    val directoryTruncated: Boolean = false,
     val selectedPath: String? = null,
     val text: dev.trenta.termremote.data.ProjectText? = null,
     val loading: Boolean = true,
     val error: String? = null,
-    /** `changes`, `diff` (the whole working tree) or `file`. */
-    val mode: String = "changes",
+    /** `files`, `changes`, `diff` (the whole working tree) or `file`. */
+    val mode: String = "files",
     /** The relative path typed into the page. */
     val inputPath: String = "",
 )
@@ -2473,7 +2476,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openProject() = openProjectAt(null)
 
-    /** Opens the project page at a file a tool referenced, or at its first change. */
+    /** Opens the project page at a file a tool referenced, or at the project file tree. */
     fun openProjectAt(path: String?) {
         val conversation = _conversation.value ?: return
         dev.trenta.termremote.data.Diagnostics.log(
@@ -2481,22 +2484,13 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
             "open",
             "project ${conversation.session.id.take(8)}",
         )
-        _project.value = ProjectUi(inputPath = path.orEmpty())
+        val initialMode = if (path.isNullOrBlank()) "files" else "file"
+        _project.value = ProjectUi(mode = initialMode, inputPath = path.orEmpty())
         projectJob?.cancel()
-        projectJob = viewModelScope.launch {
-            try {
-                val current = openHost()?.repository ?: repository ?: return@launch
-                val changes = current.project().changes(conversation.session.id)
-                _project.update { it?.copy(changes = changes, loading = false) }
-                // A tool reference opens that file; otherwise the page starts on changes.
-                if (path.isNullOrBlank()) {
-                    _project.update { it?.copy(mode = "changes", loading = false) }
-                } else {
-                    loadProjectFile(path)
-                }
-            } catch (error: ProtocolException) {
-                _project.update { it?.copy(loading = false, error = error.userMessage()) }
-            }
+        if (path.isNullOrBlank()) {
+            loadProjectDirectory("")
+        } else {
+            loadProjectFile(path)
         }
     }
 
@@ -2514,10 +2508,26 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     fun openProjectPathInput() {
         val path = _project.value?.inputPath?.trim().orEmpty()
         if (path.isEmpty()) {
-            showProjectChanges()
+            showProjectFiles()
         } else {
             loadProjectFile(path)
         }
+    }
+
+    fun showProjectFiles() {
+        val currentDir = _project.value?.directoryPath.orEmpty()
+        loadProjectDirectory(currentDir)
+    }
+
+    fun openProjectDirectory(path: String) {
+        loadProjectDirectory(path)
+    }
+
+    fun openProjectParentDirectory() {
+        val current = _project.value?.directoryPath.orEmpty()
+        if (current.isEmpty()) return
+        val parent = current.substringBeforeLast('/', missingDelimiterValue = "")
+        loadProjectDirectory(parent)
     }
 
     /** The whole working tree's diff, without a path scoping it. */
@@ -2527,8 +2537,18 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun showProjectChanges() {
+        val conversation = _conversation.value ?: return
         projectJob?.cancel()
-        _project.update { it?.copy(mode = "changes", selectedPath = null, text = null, loading = false, error = null) }
+        _project.update { it?.copy(mode = "changes", selectedPath = null, text = null, loading = true, error = null) }
+        projectJob = viewModelScope.launch {
+            try {
+                val current = openHost()?.repository ?: repository ?: return@launch
+                val changes = current.project().changes(conversation.session.id)
+                _project.update { it?.copy(changes = changes, loading = false, error = null) }
+            } catch (error: ProtocolException) {
+                _project.update { it?.copy(loading = false, error = error.userMessage()) }
+            }
+        }
     }
 
     /** A changed file: a deletion is shown as its diff, everything else as its text. */
@@ -2545,21 +2565,36 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshProject() {
         val project = _project.value ?: return
         when (project.mode) {
-            "changes" -> {
-                val conversation = _conversation.value ?: return
-                projectJob?.cancel()
-                projectJob = viewModelScope.launch {
-                    try {
-                        val current = openHost()?.repository ?: repository ?: return@launch
-                        val changes = current.project().changes(conversation.session.id)
-                        _project.update { it?.copy(changes = changes, loading = false, error = null) }
-                    } catch (error: ProtocolException) {
-                        _project.update { it?.copy(loading = false, error = error.userMessage()) }
-                    }
-                }
-            }
+            "files" -> loadProjectDirectory(project.directoryPath)
+            "changes" -> showProjectChanges()
             "diff" -> readProject("diff", project.selectedPath.orEmpty())
             else -> project.selectedPath?.let(::loadProjectFile)
+        }
+    }
+
+    private fun loadProjectDirectory(path: String) {
+        val conversation = _conversation.value ?: return
+        projectJob?.cancel()
+        _project.update {
+            it?.copy(mode = "files", directoryPath = path, selectedPath = null, text = null, loading = true, error = null)
+        }
+        projectJob = viewModelScope.launch {
+            try {
+                val current = openHost()?.repository ?: repository ?: return@launch
+                val directory = current.project().files(conversation.session.id, path)
+                _project.update {
+                    it?.copy(
+                        mode = "files",
+                        directoryPath = directory.path,
+                        directoryEntries = directory.entries,
+                        directoryTruncated = directory.truncated,
+                        loading = false,
+                        error = null,
+                    )
+                }
+            } catch (error: ProtocolException) {
+                _project.update { it?.copy(loading = false, error = error.userMessage()) }
+            }
         }
     }
 
@@ -3649,7 +3684,7 @@ class TermRemoteViewModel(application: Application) : AndroidViewModel(applicati
                 "project_unavailable" -> R.string.error_project
                 "task_unavailable" -> R.string.error_task_unavailable
                 "launch_unsupported" -> R.string.error_launch_unsupported
-                "directory_forbidden", "directory_missing" -> R.string.error_directory
+                "directory_forbidden", "directory_missing", "directory_unreadable" -> R.string.error_directory
                 "invalid_model", "model_unavailable" -> R.string.error_invalid_model
                 "model_switch_failed" -> R.string.error_model_switch_failed
                 "agent_busy" -> R.string.error_agent_busy

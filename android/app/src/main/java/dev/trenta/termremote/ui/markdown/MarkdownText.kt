@@ -36,9 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.trenta.termremote.ui.CodeSyntaxHighlighter
+import dev.trenta.termremote.ui.ProjectFileFormat
 import dev.trenta.termremote.ui.theme.MobileDesign
 
 /**
@@ -80,7 +83,7 @@ internal fun markdownTableAlignmentsForTest(text: String): List<String> {
 // ---------------------------------------------------------------------------------------------
 
 private sealed interface MarkdownBlock {
-    data class Code(val text: String) : MarkdownBlock
+    data class Code(val text: String, val language: String? = null) : MarkdownBlock
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class Bullet(val text: String) : MarkdownBlock
     data class Ordered(val marker: String, val text: String) : MarkdownBlock
@@ -109,8 +112,8 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     // Splitting on the fence keeps every even segment as prose and every odd segment as code.
     text.split("```").forEachIndexed { index, segment ->
         if (index % 2 == 1) {
-            val code = fenceBody(segment)
-            if (code.isNotEmpty()) blocks.add(MarkdownBlock.Code(code))
+            val (lang, code) = fenceParts(segment)
+            if (code.isNotEmpty()) blocks.add(MarkdownBlock.Code(code, lang))
         } else {
             parseProse(segment, blocks)
         }
@@ -118,11 +121,16 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     return blocks
 }
 
-/** Drops the optional language line that follows the opening fence, then the fence padding. */
-private fun fenceBody(segment: String): String {
+/** Extracts the optional language info string and trimmed code body inside a fence. */
+private fun fenceParts(segment: String): Pair<String?, String> {
     val newline = segment.indexOf('\n')
+    val language = if (newline >= 0) {
+        segment.substring(0, newline).trim().split(Regex("\\s+")).firstOrNull()?.ifEmpty { null }
+    } else {
+        null
+    }
     val body = if (newline >= 0) segment.substring(newline + 1) else segment
-    return body.trim { it == '\n' || it == '\r' }
+    return language to body.trim { it == '\n' || it == '\r' }
 }
 
 private fun parseProse(content: String, blocks: MutableList<MarkdownBlock>) {
@@ -278,7 +286,7 @@ private fun MarkdownColumn(
         blocks.forEach { block ->
             val body: @Composable () -> Unit = {
                 when (block) {
-                    is MarkdownBlock.Code -> MarkdownCodeBlock(block.text, color)
+                    is MarkdownBlock.Code -> MarkdownCodeBlock(block.text, block.language, color)
                     is MarkdownBlock.Heading -> MarkdownHeading(block, color)
                     is MarkdownBlock.Bullet -> MarkdownListItem("•", block.text, color)
                     is MarkdownBlock.Ordered -> MarkdownListItem(block.marker, block.text, color)
@@ -292,20 +300,35 @@ private fun MarkdownColumn(
 }
 
 @Composable
-private fun MarkdownCodeBlock(code: String, color: Color) {
+private fun MarkdownCodeBlock(code: String, language: String?, color: Color) {
+    val dark = isSystemInDarkTheme()
+    val format = language?.let(ProjectFileFormat::detectLanguage) ?: ProjectFileFormat.Plain
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(MobileDesign.Soft, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
-        Text(
-            text = code,
-            color = color,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp,
-            lineHeight = 18.sp,
-        )
+        if (format.isCodeLanguage) {
+            val highlighted = remember(code, format, dark) {
+                CodeSyntaxHighlighter.highlight(code, format, dark)
+            }
+            Text(
+                text = highlighted,
+                color = color,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        } else {
+            Text(
+                text = code,
+                color = color,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
     }
 }
 

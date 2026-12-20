@@ -322,6 +322,11 @@
     <string name="project_changed_files">Changed files</string>
     <string name="project_no_content">No content to show.</string>
     <string name="project_truncated">Truncated</string>
+    <string name="project_files">Files</string>
+    <string name="project_root">Root</string>
+    <string name="project_empty_files">No shareable files in this folder.</string>
+    <string name="project_view_rendered">Rendered</string>
+    <string name="project_view_source">Source</string>
     <string name="chat_tool_failed">Tool failed</string>
     <string name="chat_history_clipped">This conversation is long; earlier messages are not shown.</string>
     <string name="chat_stop_requested">Stop request sent</string>

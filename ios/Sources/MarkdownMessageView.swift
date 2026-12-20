@@ -1,16 +1,22 @@
 import SwiftUI
+import TermRemoteCore
 
 /// Native selectable Markdown prose with separate code blocks and paragraph rhythm.
 struct MarkdownMessageView: View {
     let text: String
+    @Environment(\.colorScheme) private var colorScheme
     private var blocks: [MarkdownBlock] { MarkdownRenderCache.blocks(for: text) }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(blocks) { block in
                 if block.code {
+                    let format = block.codeLanguage.map(ProjectFileFormat.detect(extensionOrLanguage:)) ?? .plain
+                    let codeText: AttributedString = format.isCodeLanguage
+                        ? CodeFileView.highlightedAttributedString(for: block.text, format: format, colorScheme: colorScheme)
+                        : AttributedString(block.text)
                     // Nested code scrolling was blank in the live timeline.
                     // Wrapping keeps the selectable content in the parent layer.
-                    Text(block.text).font(.system(.callout, design: .monospaced)).textSelection(.enabled).padding(14)
+                    Text(codeText).font(.system(.callout, design: .monospaced)).textSelection(.enabled).padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                         .accessibilityIdentifier("markdown.code.\(block.id)")

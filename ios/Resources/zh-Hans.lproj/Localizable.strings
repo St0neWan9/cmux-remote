@@ -179,6 +179,12 @@
 "project.copy" = "复制内容";
 "project.share" = "分享内容";
 "project.open_reference" = "打开项目文件";
+"project.files" = "文件";
+"project.root" = "根目录";
+"project.empty_files" = "当前目录暂无可查看的文件。";
+"project.view_mode" = "显示方式";
+"project.view_rendered" = "渲染";
+"project.view_source" = "源码";
 "chat.attachment" = "附件";
 "chat.image_metadata" = "仅显示附件信息，请在 Mac 上查看图片。";
 "chat.exit_code" = "退出码：%ld";

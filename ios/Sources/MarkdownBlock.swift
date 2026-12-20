@@ -6,14 +6,15 @@ struct MarkdownBlock: Identifiable {
     let id: Int
     let text: String
     let code: Bool
+    var codeLanguage: String? = nil
     var headingLevel: Int? = nil
     var listMarker: String? = nil
     var table: MarkdownTable? = nil
     /// Inline styles parsed once. `Text(.init(_:))` re-parses Markdown every time SwiftUI lays the row out,
     /// which on a streaming conversation with long messages kept the main thread busy.
     let attributed: AttributedString
-    init(id: Int, text: String, code: Bool, headingLevel: Int? = nil, listMarker: String? = nil, table: MarkdownTable? = nil) {
-        self.id = id; self.text = text; self.code = code
+    init(id: Int, text: String, code: Bool, codeLanguage: String? = nil, headingLevel: Int? = nil, listMarker: String? = nil, table: MarkdownTable? = nil) {
+        self.id = id; self.text = text; self.code = code; self.codeLanguage = codeLanguage
         self.headingLevel = headingLevel; self.listMarker = listMarker; self.table = table
         attributed = code ? AttributedString(text)
             : (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)))
@@ -23,15 +24,18 @@ struct MarkdownBlock: Identifiable {
         var blocks: [Self] = []
         for (index, value) in text.components(separatedBy: "```").enumerated() {
             var content = value
+            var language: String?
             if index % 2 == 1, let newline = content.firstIndex(of: "\n") {
                 // The line directly after the opening fence is the optional language.
                 // Preserve the leading newline until it is removed, so bare fences
                 // cannot mistake the first code line for a language label.
+                let info = content[..<newline].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !info.isEmpty { language = info.split(whereSeparator: \.isWhitespace).first.map(String.init) }
                 content = String(content[content.index(after: newline)...])
             }
             content = content.trimmingCharacters(in: .newlines)
             guard !content.isEmpty else { continue }
-            if index % 2 == 1 { blocks.append(Self(id: blocks.count, text: content, code: true)); continue }
+            if index % 2 == 1 { blocks.append(Self(id: blocks.count, text: content, code: true, codeLanguage: language)); continue }
             var paragraph: [String] = []
             let lines = content.components(separatedBy: "\n")
             var position = 0

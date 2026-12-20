@@ -179,6 +179,12 @@
 "project.copy" = "Copy content";
 "project.share" = "Share content";
 "project.open_reference" = "Open project file";
+"project.files" = "Files";
+"project.root" = "Root";
+"project.empty_files" = "No shareable files in this folder.";
+"project.view_mode" = "Display mode";
+"project.view_rendered" = "Rendered";
+"project.view_source" = "Source";
 "chat.attachment" = "Attachment";
 "chat.image_metadata" = "Attachment information is available. View this image on your Mac.";
 "chat.exit_code" = "Exit code: %ld";
